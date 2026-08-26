@@ -1,0 +1,5 @@
+/bin/
+/dist/
+*.gguf
+.env
+.DS_Store
