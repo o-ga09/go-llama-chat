@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"path"
 	"regexp"
 	"strings"
@@ -20,6 +21,7 @@ const (
 const systemPrompt = `ここは利用者のパソコンから隔離されたLinuxの中です。
 - 作業は ` + guestWorkDir + ` で行い、利用者に渡すファイルもそこに置いてください。ほかの場所のファイルは、終了すると消えます。
 - 利用者に見えるのは、最後の返答と、各コマンドの description です。どちらも利用者の言語で書き、description は「月ごとに集計する」のように短くしてください。
+- リポジトリの変更は、ブランチを切ってコミットしてください。利用者の手元に取り込めるのは、コミットしたものだけです。
 - 接続が拒否されたら、利用者が許可しなかったということです。別の方法で進め、できなかったことを最後に伝えてください。`
 
 // TaskError は、利用者にそのまま見せられる失敗の理由。
@@ -39,6 +41,8 @@ type Task struct {
 	// Resume は続きを頼むClaude Codeの会話のID。空なら新しい会話で始める。
 	Resume   string
 	Settings Settings
+	// Repository は、作業場所に置くリポジトリ。
+	Repository *session.CodeRepository
 	// Ask は接続してよいかを利用者に尋ねる。ctxが終わったらfalseを返すこと。
 	Ask func(ctx context.Context, group HostGroup) bool
 }
@@ -60,6 +64,8 @@ type Result struct {
 	Reply string
 	Files []session.DelegationFile
 	Hosts []string
+	// Repository は、作業した後のリポジトリの状態。
+	Repository *session.DelegationRepository
 }
 
 // Run は作業が終わるまで待つ。emitは、1つずつ順に呼ばれる。
@@ -72,17 +78,41 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 	defer func() { c.release(task.SessionID, l) }()
 
 	hadFiles := c.Workspaces.Exists(task.SessionID)
+	booting := false
+	showBoot := func() {
+		booting = true
+		emit(Event{Step: &session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}})
+	}
+	if l == nil {
+		if warm := c.adopt(ctx, task.SessionID, showBoot); warm != nil {
+			if err := c.assign(task.SessionID, warm); err != nil {
+				return Result{}, err
+			}
+			l = warm
+		}
+	}
 	workDir, before, err := c.Workspaces.prepare(task.SessionID, task.Inputs)
 	if err != nil {
 		return Result{}, err
 	}
-	prompt, booting := task.Prompt, l == nil
-	if booting {
-		step := session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}
-		emit(Event{Step: &step})
-		if l, err = c.start(task.SessionID, workDir, task.Settings); err != nil {
+	prompt := task.Prompt
+	if task.Repository != nil {
+		if err := c.checkout(ctx, task.SessionID, *task.Repository); err != nil {
 			return Result{}, err
 		}
+	}
+	if l == nil {
+		if !booting {
+			showBoot()
+		}
+		started, err := c.start(workDir, task.Settings)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := c.assign(task.SessionID, started); err != nil {
+			return Result{}, err
+		}
+		l = started
 		if task.Resume != "" {
 			prompt = workspaceNote(hadFiles) + prompt
 		}
@@ -101,35 +131,61 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		c.account = nil
 		c.mu.Unlock()
 	}
+	if task.Repository != nil && !l.broken {
+		// 停止した後でも、そこまでのコミットは取り込めるようにする。
+		inspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
+		repository, inspectErr := l.inspect(inspectCtx, *task.Repository)
+		cancel()
+		if inspectErr != nil {
+			slog.Warn("inspect repository", "error", inspectErr)
+		}
+		result.Repository = repository
+	}
 	files, listErr := c.Workspaces.changes(task.SessionID, before)
 	result.Files = files
 	return result, errors.Join(err, listErr)
 }
 
 func (c *Client) runTurn(ctx context.Context, l *live, task Task, prompt string, emit func(Event)) (string, error) {
-	args := []string{
-		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
-		"--append-system-prompt", systemPrompt,
-		"--permission-mode", string(guestMode(task.Settings.Mode)),
-	}
-	if task.Settings.Model != "" {
-		args = append(args, "--model", task.Settings.Model)
-	}
-	if err := l.ensureProcess(ctx, args, task.Resume); err != nil {
+	if err := l.ensureProcess(ctx, l.args(task.Settings), processDir(task.Repository), task.Resume); err != nil {
 		return "", err
 	}
 	return l.turn(ctx, prompt, emit)
 }
 
+// processDir は、Claude Codeを起動する場所。リポジトリの中なら、そのCLAUDE.mdや設定も読み込まれる。
+func processDir(r *session.CodeRepository) string {
+	if r == nil {
+		return guestWorkDir
+	}
+	return guestWorkDir + "/" + repositoryDir(*r)
+}
+
+// args は、設定に合わせたClaude Codeの起動の指定。
+func (l *live) args(settings Settings) []string {
+	args := []string{
+		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+		"--append-system-prompt", systemPrompt,
+		"--mcp-config", l.gate.gateway.config(),
+		"--permission-mode", string(guestMode(settings.Mode)),
+	}
+	if settings.Mode.Asks() {
+		args = append(args, "--permission-prompt-tool", "mcp__"+approvalServer+"__"+approvalTool)
+	}
+	if settings.Model != "" {
+		args = append(args, "--model", settings.Model)
+	}
+	return args
+}
+
 // guestMode は、VMの中のClaude Codeに渡す権限モードを返す。
 //
-// 確認する設定でも、コマンド1つずつの確認はさせない。VMの中では利用者のファイルに触れられず、
-// 外への接続はgateが尋ねるため。
+// 確認する設定では、許可を求める操作がすべて gateway.approve に届く。
 func guestMode(m Mode) Mode {
-	if m == ModeAuto {
-		return ModeAuto
+	if m.Asks() {
+		return ModeManual
 	}
-	return ModeBypass
+	return m
 }
 
 type streamLine struct {
@@ -237,7 +293,7 @@ func describe(tool string, input json.RawMessage) (label, code string) {
 	file := path.Base(in.FilePath)
 	switch tool {
 	case "Bash":
-		return firstOf(in.Description, "コマンドを実行"), truncate(in.Command)
+		return firstOf(in.Description, "コマンドを実行"), truncateRunes(in.Command, maxCodeRunes)
 	case "Read":
 		return file + " を読む", in.FilePath
 	case "Write", "Edit", "NotebookEdit":
@@ -253,9 +309,8 @@ func describe(tool string, input json.RawMessage) (label, code string) {
 	case "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch":
 		return "", ""
 	}
-	if server, name, ok := strings.Cut(strings.TrimPrefix(tool, "mcp__"), "__"); ok {
-		server = strings.ReplaceAll(strings.TrimPrefix(server, "claude_ai_"), "_", " ")
-		return server + " を使う", name
+	if server, name, ok := cutMCPTool(tool); ok {
+		return displayServer(server) + " を使う", name
 	}
 	return tool, ""
 }
@@ -269,11 +324,11 @@ func firstOf(values ...string) string {
 	return ""
 }
 
-func truncate(s string) string {
-	if utf8.RuneCountInString(s) <= maxCodeRunes {
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
 		return s
 	}
-	return string([]rune(s)[:maxCodeRunes]) + "…"
+	return string([]rune(s)[:limit]) + "…"
 }
 
 func taskError(result streamLine) *TaskError {

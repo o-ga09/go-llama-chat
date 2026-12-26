@@ -29,6 +29,8 @@ type Delegation struct {
 	Sent  []string         `json:"sent,omitempty"`
 	Steps []DelegationStep `json:"steps,omitempty"`
 	Files []DelegationFile `json:"files,omitempty"`
+	// Repository は、作業した後のリポジトリの状態。
+	Repository *DelegationRepository `json:"repository,omitempty"`
 	// Access は、許可を待っている接続。
 	Access *AccessRequest `json:"access,omitempty"`
 	// Hosts は、Claude自身の通信を除く、作業中に接続した相手。
@@ -68,11 +70,37 @@ type DelegationFile struct {
 	Expired bool `json:"expired,omitempty"`
 }
 
-// AccessRequest は接続の許可の求め。
+// CodeRepository は、会話で扱うリポジトリ。どちらか一方だけが入る。
+type CodeRepository struct {
+	// Path は、このパソコンにあるリポジトリ。
+	Path string `json:"path,omitempty"`
+	// GitHub は「所有者/名前」。
+	GitHub string `json:"github,omitempty"`
+}
+
+// DelegationRepository は、作業した後のリポジトリの状態。
+type DelegationRepository struct {
+	Name   string `json:"name"`
+	Branch string `json:"branch"`
+	// Commits は、作業を始めてから増えたコミットの数。
+	Commits int `json:"commits"`
+	// Uncommitted は、コミットしていないファイルの数。
+	Uncommitted int `json:"uncommitted"`
+	// Importable は、手元のリポジトリに取り込めること。
+	Importable bool `json:"importable,omitempty"`
+	// Imported は、取り込んだブランチの名前。
+	Imported []string `json:"imported,omitempty"`
+}
+
+// AccessRequest は、接続や操作の許可の求め。
 type AccessRequest struct {
-	ID    string   `json:"id"`
+	ID string `json:"id"`
+	// Kind は操作の種類。空なら接続。
+	Kind  string   `json:"kind,omitempty"`
 	Label string   `json:"label"`
 	Hosts []string `json:"hosts"`
+	// Detail は、許可を求めるきっかけになった操作。
+	Detail string `json:"detail,omitempty"`
 }
 
 // Active は作業中か、作業の途中で返事を待っているかを返す。

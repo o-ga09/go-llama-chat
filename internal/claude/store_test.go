@@ -309,7 +309,7 @@ func TestEnvironment_Prepare(t *testing.T) {
 
 	dir := t.TempDir()
 	open := func() *environment {
-		e := newEnvironment(dir, "")
+		e := newEnvironment(dir, "", nil)
 		e.registry, e.convert = srv.URL, convertTinyImage(t)
 		t.Cleanup(func() { assert.NoError(t, e.close()) })
 		return e

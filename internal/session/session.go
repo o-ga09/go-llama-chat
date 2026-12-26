@@ -54,7 +54,9 @@ type Summary struct {
 // ドキュメント指向のNoSQLへそのまま保存できる。
 type Session struct {
 	Summary
-	Messages []Message `json:"messages"`
+	// Repository は、Claudeが扱うリポジトリ。最初に任せたときに決まり、以後は変わらない。
+	Repository *CodeRepository `json:"repository,omitempty"`
+	Messages   []Message       `json:"messages"`
 }
 
 // Repository は会話履歴の保存先を抽象化する。

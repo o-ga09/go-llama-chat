@@ -18,8 +18,10 @@ import (
 type chatRequest struct {
 	ID string `json:"id"`
 	// Target は応答する相手。auto なら、手元のモデルに任せられるかをサーバーが判断する。
-	Target   string `json:"target"`
-	Messages []struct {
+	Target string `json:"target"`
+	// Repository は、Claudeに扱わせるリポジトリ。会話で最初に指定したものだけを使う。
+	Repository *session.CodeRepository `json:"repository"`
+	Messages   []struct {
 		Role  session.Role `json:"role"`
 		Parts []struct {
 			Type string `json:"type"`
@@ -77,8 +79,18 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeAttachmentError(w, http.StatusBadRequest, err)
 		return
 	}
+	if req.Target != targetClaude {
+		req.Repository = nil
+	}
+	if req.Repository != nil && s.Delegate.ValidateRepository(*req.Repository) != nil {
+		writeError(w, http.StatusBadRequest, "repository is not available")
+		return
+	}
 	conversation, err := s.Sessions.Update(r.Context(), req.ID, func(s *session.Session) {
 		s.Append(session.RoleUser, prompt, time.Now(), attachments...)
+		if s.Repository == nil {
+			s.Repository = req.Repository
+		}
 	})
 	if err != nil {
 		writeRepositoryError(w, err)

@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	// baseImage は作業に使うLinux。集計やファイルの変換によく使われるPythonを含むものにする。
-	baseImage = "python:3.13-slim-bookworm"
+	// baseImage は作業に使うLinux。git、curl、Pythonを含む。ほかの道具は tools で足す。
+	baseImage = "buildpack-deps:bookworm-scm"
 	// claudePackage は、npmが配布するClaude Codeの実行ファイル。go-linuxのCPUに合わせてarm64版を使う。
 	claudePackage   = "@anthropic-ai/claude-code-linux-arm64"
 	defaultRegistry = "https://registry.npmjs.org"
@@ -53,7 +53,7 @@ type EnvironmentStatus struct {
 	Version string `json:"version,omitempty"`
 	// HostClaude は、すでに入っているClaude Codeを使うこと。ダウンロードするのはLinuxだけになる。
 	HostClaude bool `json:"hostClaude,omitempty"`
-	// LoadedBytes と TotalBytes は、Claude Codeのダウンロードの進み具合。
+	// LoadedBytes と TotalBytes は、ダウンロードの進み具合。Linuxの分は含まない。
 	LoadedBytes int64 `json:"loadedBytes,omitempty"`
 	TotalBytes  int64 `json:"totalBytes,omitempty"`
 	// Failed は、直前の準備に失敗したこと。更新に失敗しても、前の環境は使い続けられる。
@@ -64,6 +64,7 @@ type manifest struct {
 	// ClaudeVersion は、すでに入っているClaude Codeを使うなら空。
 	ClaudeVersion string `json:"claudeVersion"`
 	Image         string `json:"image"`
+	Tools         string `json:"tools"`
 }
 
 // environment はClaude CodeとLinuxのダウンロードと、VMが使うファイルを受け持つ。
@@ -71,6 +72,7 @@ type environment struct {
 	dir        string
 	hostClaude string
 	registry   string
+	tools      []tool
 	// convert はイメージを取得し、go-linuxが直接読める1つのファイルにして書き出す。
 	convert func(ctx context.Context, w io.Writer) error
 
@@ -85,10 +87,10 @@ type environment struct {
 	closers    []io.Closer // 更新前のイメージは作業中のVMが使っているため、最後にまとめて閉じる
 }
 
-func newEnvironment(dir, hostClaude string) *environment {
+func newEnvironment(dir, hostClaude string, tools []tool) *environment {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &environment{
-		dir: dir, hostClaude: hostClaude, registry: defaultRegistry, ctx: ctx, cancel: cancel,
+		dir: dir, hostClaude: hostClaude, registry: defaultRegistry, tools: tools, ctx: ctx, cancel: cancel,
 		current: EnvironmentStatus{State: EnvironmentEmpty},
 	}
 	e.convert = e.pullImage
@@ -139,7 +141,7 @@ func (e *environment) load() error {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return fmt.Errorf("decode %s: %w", manifestName, err)
 	}
-	if m.Image != baseImage {
+	if m.Image != baseImage || m.Tools != toolsID(e.tools) {
 		return errors.New("environment is outdated")
 	}
 	claudePath := e.hostClaude
@@ -221,8 +223,10 @@ func (e *environment) download(ctx context.Context) error {
 		image <- errors.Join(err, r.Close())
 	}()
 	var version string
-	var err error
-	if e.hostClaude == "" {
+	err := downloadTools(ctx, e.toolsDir(), e.tools, e.progress())
+	if err != nil {
+		cancel()
+	} else if e.hostClaude == "" {
 		if version, err = e.downloadClaude(ctx); err != nil {
 			cancel()
 		}
@@ -230,11 +234,28 @@ func (e *environment) download(ctx context.Context) error {
 	if err := errors.Join(err, <-image); err != nil {
 		return err
 	}
-	data, err := json.Marshal(manifest{ClaudeVersion: version, Image: baseImage})
+	data, err := json.Marshal(manifest{ClaudeVersion: version, Image: baseImage, Tools: toolsID(e.tools)})
 	if err != nil {
 		return err
 	}
 	return atomicfile.Write(filepath.Join(e.dir, manifestName), data)
+}
+
+func (e *environment) toolsDir() string { return filepath.Join(e.dir, "tools") }
+
+// progress は、1つのファイルをダウンロードするたびに呼ばれる関数を返す。画面には合計を見せる。
+func (e *environment) progress() func(loaded, total int64) {
+	var lastLoaded, lastTotal int64
+	return func(loaded, total int64) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if loaded < lastLoaded { // 次のファイルに移った
+			lastLoaded, lastTotal = 0, 0
+		}
+		e.current.LoadedBytes += loaded - lastLoaded
+		e.current.TotalBytes += total - lastTotal
+		lastLoaded, lastTotal = loaded, total
+	}
 }
 
 // hasImage は、いま使っているLinuxをそのまま使えるかを返す。Claude Codeだけを更新するときに、取り直さずに済む。
@@ -302,11 +323,8 @@ func (e *environment) fetchBinary(ctx context.Context, tarball, integrity, targe
 	defer func() { _ = res.Body.Close() }()
 
 	digest := sha512.New()
-	body := io.TeeReader(&progressReader{r: res.Body, report: func(loaded int64) {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		e.current.LoadedBytes, e.current.TotalBytes = loaded, max(res.ContentLength, 0)
-	}}, digest)
+	report := e.progress()
+	body := io.TeeReader(&progressReader{r: res.Body, report: func(loaded int64) { report(loaded, max(res.ContentLength, 0)) }}, digest)
 	binary, err := findInTar(body, "package/claude")
 	if err != nil {
 		return err

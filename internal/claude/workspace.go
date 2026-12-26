@@ -82,6 +82,18 @@ func (w *Workspaces) open(sessionID string) (*os.Root, error) {
 	return root, err
 }
 
+func (w *Workspaces) rename(from, to string) error {
+	source, err := w.dir(from)
+	if err != nil {
+		return err
+	}
+	target, err := w.dir(to)
+	if err != nil {
+		return err
+	}
+	return os.Rename(source, target)
+}
+
 // Exists は、会話の作業場所が残っているかを返す。
 func (w *Workspaces) Exists(sessionID string) bool {
 	dir, err := w.dir(sessionID)
@@ -158,6 +170,12 @@ func takeSnapshot(root *os.Root) (snapshot, error) {
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if d.IsDir() && name != "." {
+			// リポジトリの変更は、ファイルではなくコミットとして見せる。
+			if _, err := root.Lstat(path.Join(name, ".git")); err == nil {
+				return fs.SkipDir
+			}
 		}
 		if !d.Type().IsRegular() {
 			return nil

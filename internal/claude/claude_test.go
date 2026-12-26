@@ -28,6 +28,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	dir := t.TempDir()
 	c, err := New(Config{
 		Vault: filepath.Join(dir, "vault"), ConfigDir: filepath.Join(dir, "config"), CacheDir: filepath.Join(dir, "cache"),
+		GitHubToken: func(context.Context) (string, error) { return "host-token", nil },
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
@@ -36,6 +37,8 @@ func newTestClient(t *testing.T, script string) *Client {
 	require.NoError(t, os.Mkdir(bin, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700))
 	c.env.claudePath = filepath.Join(bin, "claude")
+	c.env.tools = nil
+	require.NoError(t, os.MkdirAll(c.env.toolsDir(), 0o700))
 	c.env.current = EnvironmentStatus{State: EnvironmentReady, Version: "1.0.0"}
 	return c
 }
@@ -66,6 +69,7 @@ echo '{"type":"stream_event","event":{"type":"content_block_start","content_bloc
 echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"できました"}}}'
 echo "$@" > .args
 env > .environment
+cat /etc/gitconfig /etc/ssl/certs/ca-certificates.crt > .etc
 `+resultLine)
 	task := manualTask("大文字にして")
 	task.Inputs = []Input{input("data.csv", "abc")}
@@ -104,10 +108,16 @@ env > .environment
 	assert.JSONEq(t, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"（環境を作り直しました。前に作ったファイルと、追加で入れたソフトは消えています）\n\n大文字にして"}]}}`, string(request))
 	args, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".args"))
 	require.NoError(t, err)
-	assert.Contains(t, string(args), "--permission-mode bypassPermissions --model opus --resume claude-0")
+	assert.Contains(t, string(args), "--permission-mode manual --permission-prompt-tool mcp__app__approve --model opus --resume claude-0")
 	env, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".environment"))
 	require.NoError(t, err)
 	assert.Contains(t, string(env), "CLAUDE_CODE_ARTIFACT=1\n", "claude.aiのアーティファクトを読み書きできること")
+	assert.Contains(t, string(env), "GH_TOKEN=provided-by-go-llama-chat\n")
+	assert.NotContains(t, string(env), "host-token", "本物のトークンをVMに渡さないこと")
+	etc, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".etc"))
+	require.NoError(t, err)
+	assert.Contains(t, string(etc), "insteadOf = git@github.com:")
+	assert.Contains(t, string(etc), c.github.certificate())
 	assert.NotContains(t, string(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "アーティファクトも止まってしまうため、使わないこと")
 }
 
@@ -123,7 +133,7 @@ while read -r request; do
   case "$request" in *wait*) continue ;; esac
   [ -f /tmp/marker ] && kept=残っている || kept=ない
   touch /tmp/marker
-  echo "{\"type\":\"result\",\"result\":\"${n}回目 $kept $(echo "$*" | tail -n 1)\"}"
+  echo "{\"type\":\"result\",\"result\":\"${n}回目 $kept $(echo "$*" | tail -n 1 | tr -d '\"')\"}"
 done
 `
 
@@ -171,6 +181,74 @@ func TestRun_KeepsTheEnvironmentBetweenTurns(t *testing.T) {
 	_, booted, err = run(t.Context(), next)
 	require.NoError(t, err)
 	assert.True(t, booted)
+}
+
+func TestWarm(t *testing.T) {
+	loggedIn := "if [ \"$1\" = auth ]; then echo '{\"loggedIn\":true}'; exit; fi\n"
+	run := func(t *testing.T, c *Client, id, resume string) (reply string, booted bool) {
+		t.Helper()
+		task := manualTask("x")
+		task.SessionID, task.Resume = id, resume
+		task.Inputs = []Input{input("data.csv", "1")}
+		result, err := c.Run(t.Context(), task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == startStepID })
+		require.NoError(t, err)
+		assert.Empty(t, result.Files)
+		return result.Reply, booted
+	}
+	wait := func(t *testing.T, c *Client) {
+		t.Helper()
+		c.mu.Lock()
+		w := c.warm
+		c.mu.Unlock()
+		require.NotNil(t, w)
+		<-w.done
+	}
+
+	t.Run("正常系: 新しい会話のために用意しておく", func(t *testing.T) {
+		c := newTestClient(t, loggedIn+loopScript)
+		require.NoError(t, c.Warm(t.Context(), "", "", nil))
+		require.NoError(t, c.Warm(t.Context(), "", "", nil), "二重に用意しないこと")
+		wait(t, c)
+		reply, booted := run(t, c, sessionID, "")
+		assert.False(t, booted, "起動を待たせないこと")
+		assert.Contains(t, reply, "1回目 ない")
+		reply, _ = run(t, c, sessionID, "claude-1")
+		assert.Contains(t, reply, "2回目 残っている")
+		assert.FileExists(t, filepath.Join(c.Workspaces.root, sessionID, "data.csv"))
+		_, booted = run(t, c, "20261226-120000-00000002", "")
+		assert.True(t, booted, "用意した環境は、1つの会話だけが使うこと")
+	})
+
+	t.Run("正常系: 起動の途中なら、終わるのを待って使う", func(t *testing.T) {
+		c := newTestClient(t, loggedIn+loopScript)
+		require.NoError(t, c.Warm(t.Context(), "", "", nil))
+		reply, _ := run(t, c, sessionID, "")
+		assert.Contains(t, reply, "1回目")
+		assert.Nil(t, c.warm)
+	})
+
+	t.Run("正常系: 前の会話の続きのために用意しておく", func(t *testing.T) {
+		c := newTestClient(t, loggedIn+loopScript)
+		require.NoError(t, c.Warm(t.Context(), sessionID, "claude-1", nil))
+		wait(t, c)
+		reply, booted := run(t, c, sessionID, "claude-1")
+		assert.False(t, booted)
+		assert.Contains(t, reply, "--resume claude-1")
+	})
+
+	t.Run("正常系: 使わないまま終了しても、片付ける", func(t *testing.T) {
+		c := newTestClient(t, loggedIn+loopScript)
+		require.NoError(t, c.Warm(t.Context(), "", "", nil))
+		c.closeIdle()
+		assert.Nil(t, c.warm)
+		assert.False(t, c.Workspaces.Exists(spareKey))
+	})
+
+	t.Run("正常系: ログインしていなければ何もしない", func(t *testing.T) {
+		c := newTestClient(t, "echo '{}'")
+		require.NoError(t, c.Warm(t.Context(), "", "", nil))
+		assert.Nil(t, c.warm)
+	})
 }
 
 func TestRun_LimitsIdleEnvironments(t *testing.T) {

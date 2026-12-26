@@ -25,6 +25,11 @@ type Delegate interface {
 	Login(ctx context.Context, method claude.LoginMethod) (string, error)
 	Logout(ctx context.Context) error
 	Run(ctx context.Context, task claude.Task, emit func(claude.Event)) (claude.Result, error)
+	// Warm は、次の発言に備えて作業環境を起動しておく。
+	Warm(ctx context.Context, sessionID, resume string, repository *session.CodeRepository) error
+	Repositories() []claude.LocalRepository
+	ValidateRepository(r session.CodeRepository) error
+	ImportBranches(ctx context.Context, sessionID string, r session.CodeRepository) ([]string, error)
 }
 
 const (
@@ -165,7 +170,7 @@ func (s *server) replyWithClaude(w http.ResponseWriter, r *http.Request, convers
 	s.live.Store(message.ID, true)
 	defer s.live.Delete(message.ID)
 	run := &delegationRun{server: s, conversation: conversation, stream: stream, message: message, startedAt: time.Now()}
-	task := s.task(conversation.ID, history, &run.message, ok)
+	task := s.task(conversation, history, &run.message, ok)
 	task.Settings, task.Ask = status.Settings, run.ask
 	run.begin()
 	result, runErr := s.Delegate.Run(r.Context(), task, run.handle)
@@ -174,19 +179,15 @@ func (s *server) replyWithClaude(w http.ResponseWriter, r *http.Request, convers
 }
 
 // task は、認められた範囲の会話と添付から、Claudeへの依頼を組み立てる。
-func (s *server) task(sessionID string, history []session.Message, message *session.Message, ok consent) claude.Task {
-	d := message.Delegation
+func (s *server) task(conversation *session.Session, history []session.Message, message *session.Message, ok consent) claude.Task {
+	d, sessionID := message.Delegation, conversation.ID
 	request := history[len(history)-1]
-	task := claude.Task{SessionID: sessionID}
+	task := claude.Task{SessionID: sessionID, Repository: conversation.Repository}
 
 	// 前にClaudeに任せていれば、その会話の続きとして頼む。送るのは、その後の発言だけで済む。
 	earlier := history[:len(history)-1]
-	for i, m := range slices.Backward(earlier) {
-		if m.Delegation != nil && m.Delegation.ClaudeSessionID != "" {
-			task.Resume = m.Delegation.ClaudeSessionID
-			earlier = earlier[i+1:]
-			break
-		}
+	if i, id := lastClaudeSession(earlier); id != "" {
+		task.Resume, earlier = id, earlier[i+1:]
 	}
 	hasFiles := s.Workspaces.Exists(sessionID)
 	if ok.resume && d.ClaudeSessionID != "" {
@@ -214,7 +215,7 @@ func (s *server) task(sessionID string, history []session.Message, message *sess
 	task.Inputs, names = s.inputs(sessionID, request.Attachments, ok)
 	if len(names) > 0 {
 		d.Sent = append(d.Sent, names...)
-		prompt.WriteString("添付ファイル（作業フォルダーに置いてあります）: " + strings.Join(names, "、") + "\n\n")
+		prompt.WriteString("添付ファイル（/work に置いてあります）: " + strings.Join(names, "、") + "\n\n")
 	}
 	if strings.TrimSpace(request.Content) == "" {
 		prompt.WriteString("添付したファイルの内容を確認して、要点を教えてください。")
@@ -223,6 +224,16 @@ func (s *server) task(sessionID string, history []session.Message, message *sess
 	}
 	task.Prompt = prompt.String()
 	return task
+}
+
+// lastClaudeSession は、最後にClaudeに任せた発言の位置と、Claude Code側の会話のIDを返す。
+func lastClaudeSession(messages []session.Message) (index int, id string) {
+	for i, m := range slices.Backward(messages) {
+		if m.Delegation != nil && m.Delegation.ClaudeSessionID != "" {
+			return i, m.Delegation.ClaudeSessionID
+		}
+	}
+	return -1, ""
 }
 
 // inputs は、渡すことを認められた添付と、その名前を返す。
@@ -315,7 +326,7 @@ func (run *delegationRun) ask(ctx context.Context, group claude.HostGroup) bool 
 	defer run.access.close(id)
 	run.update(func(d *session.Delegation) {
 		d.Status = session.DelegationWaiting
-		d.Access = &session.AccessRequest{ID: id, Label: group.Label, Hosts: group.Hosts}
+		d.Access = &session.AccessRequest{ID: id, Kind: string(group.Kind), Label: group.Label, Hosts: group.Hosts, Detail: group.Detail}
 	})
 	defer run.update(func(d *session.Delegation) {
 		if d.Status == session.DelegationWaiting {
@@ -349,6 +360,9 @@ func (run *delegationRun) end(ctx context.Context, result claude.Result, err err
 	d := run.message.Delegation
 	d.Files, d.Hosts, d.Access = mergeFiles(d.Files, result.Files), mergeHosts(d.Hosts, result.Hosts), nil
 	d.DurationMS += time.Since(run.startedAt).Milliseconds()
+	if result.Repository != nil {
+		d.Repository = result.Repository
+	}
 	unfinished := session.StepFailed
 	taskErr, isTaskErr := errors.AsType[*claude.TaskError](err)
 	switch {
@@ -361,6 +375,8 @@ func (run *delegationRun) end(ctx context.Context, result claude.Result, err err
 		d.Status = session.DelegationStopped
 	case isTaskErr:
 		d.Status, d.Error = session.DelegationFailed, taskErr.Message
+	case errors.Is(err, claude.ErrRepository):
+		d.Status, d.Error = session.DelegationFailed, "リポジトリが見つかりません。移動したか、削除された可能性があります。"
 	case errors.Is(err, claude.ErrBusy):
 		d.Status, d.Error = session.DelegationFailed, "この会話では、別の作業が進んでいます。"
 	default:
@@ -538,6 +554,71 @@ func (s *server) saveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated.Message(message.ID))
 }
 
+func (s *server) listRepositories(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.Delegate.Repositories())
+}
+
+// warmClaude は、宛先にClaudeを選んだときに呼ばれ、最初の発言を待たせないように準備する。
+func (s *server) warmClaude(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID  string                  `json:"sessionId"`
+		Repository *session.CodeRepository `json:"repository"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil || req.Repository != nil && s.Delegate.ValidateRepository(*req.Repository) != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	resume, repository := "", req.Repository
+	if req.SessionID != "" {
+		conversation, err := s.Sessions.Get(r.Context(), req.SessionID)
+		if err != nil {
+			writeRepositoryError(w, err)
+			return
+		}
+		_, resume = lastClaudeSession(conversation.Messages)
+		if conversation.Repository != nil {
+			repository = conversation.Repository
+		}
+	}
+	if err := s.Delegate.Warm(r.Context(), req.SessionID, resume, repository); err != nil {
+		slog.Warn("warm up claude", "error", err) // 発言したときに起動すればよい
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// importRepository は、作業したブランチを手元のリポジトリに取り込み、更新後の発言を返す。
+func (s *server) importRepository(w http.ResponseWriter, r *http.Request) {
+	conversation, err := s.Sessions.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeRepositoryError(w, err)
+		return
+	}
+	message := conversation.Message(r.PathValue("messageID"))
+	if conversation.Repository == nil || message == nil || message.Delegation == nil || message.Delegation.Repository == nil {
+		writeError(w, http.StatusNotFound, "delegation not found")
+		return
+	}
+	branches, err := s.Delegate.ImportBranches(r.Context(), conversation.ID, *conversation.Repository)
+	switch {
+	case errors.Is(err, claude.ErrFileNotFound), errors.Is(err, claude.ErrRepository):
+		writeError(w, http.StatusNotFound, "取り込めるコミットがありません。アプリを終了すると、取り込んでいない変更は消えます。")
+		return
+	case err != nil:
+		slog.Error("import branches", "error", err)
+		writeError(w, http.StatusInternalServerError, "リポジトリに取り込めませんでした")
+		return
+	}
+	updated, err := s.Sessions.Update(r.Context(), conversation.ID, func(conversation *session.Session) {
+		conversation.Message(message.ID).Delegation.Repository.Imported = branches
+	})
+	if err != nil {
+		writeRepositoryError(w, err)
+		return
+	}
+	s.refresh(updated)
+	writeJSON(w, http.StatusOK, updated.Message(message.ID))
+}
+
 // refresh は、保存した後に変わる状態を反映する。
 func (s *server) refresh(conversation *session.Session) {
 	hasFiles := s.Workspaces.Exists(conversation.ID)
@@ -557,6 +638,9 @@ func (s *server) refresh(conversation *session.Session) {
 		}
 		for i := range d.Files {
 			d.Files[i].Expired = !hasFiles
+		}
+		if d.Repository != nil && !hasFiles {
+			d.Repository.Importable = false
 		}
 	}
 }

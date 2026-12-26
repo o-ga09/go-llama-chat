@@ -26,6 +26,7 @@ import (
 const (
 	vaultEnv          = "GO_LLAMA_CHAT_VAULT"
 	googleClientIDEnv = "GO_LLAMA_CHAT_GOOGLE_CLIENT_ID"
+	repoStoreEnv      = "GO_LLAMA_CHAT_REPO_STORE"
 	shutdownTimeout   = 5 * time.Second
 )
 
@@ -34,6 +35,8 @@ func main() {
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
 	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
+	repoStore := flag.String("repo-store", os.Getenv(repoStoreEnv),
+		"directory (e.g. a mounted bucket) that keeps GitHub repositories across restarts (env: "+repoStoreEnv+")")
 	prepareClaude := flag.Bool("prepare-claude", false,
 		"download what delegating to Claude needs, then exit (for building container images)")
 	llmConfig := config.BindLLM(flag.CommandLine)
@@ -46,7 +49,7 @@ func main() {
 		return
 	}
 
-	if err := run(*addr, *vault, *googleClientID, llmConfig); err != nil {
+	if err := run(*addr, *vault, *googleClientID, *repoStore, llmConfig); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
@@ -63,7 +66,7 @@ func prepare() error {
 	return claude.PrepareEnvironment(ctx, cfg)
 }
 
-func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err error) {
+func run(addr, vault, googleClientID, repoStore string, llmConfig *config.Loader) (err error) {
 	if vault == "" {
 		return fmt.Errorf("vault directory is required: set -vault or %s", vaultEnv)
 	}
@@ -89,6 +92,7 @@ func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err erro
 	if err != nil {
 		return err
 	}
+	claudeConfig.RepoStore = repoStore
 	delegate, err := claude.New(claudeConfig)
 	if err != nil {
 		return err

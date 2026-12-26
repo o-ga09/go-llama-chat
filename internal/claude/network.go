@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
@@ -27,20 +28,35 @@ const (
 // https://code.claude.com/docs/en/network-config
 var claudeHosts = []string{"*.anthropic.com", "claude.ai", "*.claude.ai", "claude.com", "*.claude.com"}
 
-// HostGroup は、まとめて許可を尋ねる接続先。
+// AccessKind は、許可を尋ねる操作の種類。
+type AccessKind string
+
+const (
+	// AccessHost は、新しい相手への接続。
+	AccessHost AccessKind = ""
+	// AccessMCP は、MCPサーバーのツールの使用。隔離した環境の外に働きかける。
+	AccessMCP AccessKind = "mcp"
+	// AccessGitHubWrite は、GitHubへの書き込み。
+	AccessGitHubWrite AccessKind = "github-write"
+)
+
+// HostGroup は、まとめて許可を尋ねる接続先や操作。
 type HostGroup struct {
-	ID    string   `json:"id"`
-	Label string   `json:"label"`
-	Hosts []string `json:"hosts"`
+	ID    string     `json:"id"`
+	Kind  AccessKind `json:"kind,omitempty"`
+	Label string     `json:"label"`
+	Hosts []string   `json:"hosts"`
+	// Detail は、許可を求めるきっかけになった操作。
+	Detail string `json:"detail,omitempty"`
 }
 
 // hostGroups は、1つの道具が続けて使う接続先。1つずつ尋ねると、何度も手を止めることになる。
 var hostGroups = []HostGroup{
-	{"pypi", "Pythonパッケージの配布元", []string{"pypi.org", "files.pythonhosted.org"}},
-	{"npm", "npmパッケージの配布元", []string{"registry.npmjs.org"}},
-	{"go", "Goモジュールの配布元", []string{"proxy.golang.org", "sum.golang.org"}},
-	{"debian", "Linuxの追加ソフトの配布元", []string{"deb.debian.org", "security.debian.org"}},
-	{"github", "GitHub", []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}},
+	{ID: "pypi", Label: "Pythonパッケージの配布元", Hosts: []string{"pypi.org", "files.pythonhosted.org"}},
+	{ID: "npm", Label: "npmパッケージの配布元", Hosts: []string{"registry.npmjs.org"}},
+	{ID: "go", Label: "Goモジュールの配布元", Hosts: []string{"proxy.golang.org", "sum.golang.org"}},
+	{ID: "debian", Label: "Linuxの追加ソフトの配布元", Hosts: []string{"deb.debian.org", "security.debian.org"}},
+	{ID: "github", Label: "GitHub", Hosts: []string{"github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}},
 }
 
 // GroupOf は接続先の属するまとまりを返す。まとまりがなければ、その接続先だけのものを作る。
@@ -54,8 +70,33 @@ func GroupOf(host string) HostGroup {
 	return HostGroup{ID: host, Label: host, Hosts: []string{host}}
 }
 
+const (
+	mcpGroupPrefix = "mcp:"
+	githubWriteID  = "github-write"
+)
+
+// mcpGroup は、MCPサーバー1つ分の許可。ツールごとではなく、サーバーごとに尋ねる。
+func mcpGroup(server string) HostGroup {
+	return HostGroup{ID: mcpGroupPrefix + server, Kind: AccessMCP, Label: displayServer(server), Hosts: []string{}}
+}
+
+func githubWriteGroup(r *http.Request) HostGroup {
+	return HostGroup{ID: githubWriteID, Kind: AccessGitHubWrite, Label: "GitHub", Hosts: []string{}, Detail: r.Method + " " + r.URL.Path}
+}
+
+// displayServer は、MCPサーバーの名前を画面に見せる形にする。
+func displayServer(server string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(server, "claude_ai_"), "_", " ")
+}
+
 // GroupByID は、設定に保存したIDからまとまりを復元する。
 func GroupByID(id string) HostGroup {
+	if server, ok := strings.CutPrefix(id, mcpGroupPrefix); ok {
+		return mcpGroup(server)
+	}
+	if id == githubWriteID {
+		return HostGroup{ID: id, Kind: AccessGitHubWrite, Label: "GitHub", Hosts: []string{}}
+	}
 	for _, g := range hostGroups {
 		if g.ID == id {
 			return g
@@ -70,6 +111,11 @@ type dialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 type gate struct {
 	ctx  context.Context
 	dial dialFunc
+	// trusted は、尋ねずに許可する接続先。
+	trusted []string
+	github  *github
+	gateway *gateway
+	tls     *tls.Config // GitHubへの接続の検証。テストで差し替える
 
 	mu        sync.Mutex
 	settings  Settings
@@ -117,7 +163,7 @@ func (g *gate) end() []string {
 // 同じまとまりの接続先には、1回の作業で一度しか尋ねない。
 func (g *gate) permit(ctx context.Context, host string) bool {
 	host = strings.ToLower(host)
-	if !g.allow(ctx, GroupOf(host)) {
+	if !slices.Contains(g.trusted, host) && !g.allow(ctx, GroupOf(host)) {
 		return false
 	}
 	g.mu.Lock()
@@ -184,7 +230,7 @@ func (g *gate) network(proxy *linux.Network) linux.NetworkConfig {
 
 // proxyEnv は、VMの中の道具にプロキシを使わせる環境変数。
 func proxyEnv() []string {
-	proxy, direct := "http://"+proxyAddress, "localhost,127.0.0.1"
+	proxy, direct := "http://"+proxyAddress, "localhost,127.0.0.1,"+strings.TrimSuffix(gatewayAddress, ":80")
 	for _, host := range claudeHosts {
 		direct += "," + strings.TrimPrefix(host, "*")
 	}
@@ -203,6 +249,13 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodConnect {
+		if g.github.intercepts(r.Context(), r.Host) {
+			if client, ok := accept(w); ok {
+				defer func() { _ = client.Close() }()
+				g.github.serve(g, client, r.Host)
+			}
+			return
+		}
 		g.tunnel(w, r)
 		return
 	}
@@ -229,17 +282,13 @@ func (g *gate) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = upstream.Close() }()
-	client, buffered, err := http.NewResponseController(w).Hijack()
-	if err != nil {
-		slog.Error("hijack proxy connection", "error", err)
+	client, ok := accept(w)
+	if !ok {
 		return
 	}
 	defer func() { _ = client.Close() }()
-	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		return
-	}
 	var copying sync.WaitGroup
-	copying.Go(func() { forward(upstream, buffered) })
+	copying.Go(func() { forward(upstream, client) })
 	copying.Go(func() { forward(client, upstream) })
 	finished := make(chan struct{})
 	go func() {
@@ -250,6 +299,35 @@ func (g *gate) tunnel(w http.ResponseWriter, r *http.Request) {
 	case <-finished:
 	case <-g.ctx.Done():
 	}
+}
+
+// accept はCONNECTに応じ、以後のやりとりに使う接続を返す。
+func accept(w http.ResponseWriter) (net.Conn, bool) {
+	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		slog.Error("hijack proxy connection", "error", err)
+		return nil, false
+	}
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		_ = conn.Close()
+		return nil, false
+	}
+	return &bufferedConn{Conn: conn, r: buffered.Reader}, true
+}
+
+// bufferedConn は、HTTPサーバーが先に読んでいた分から読み始める接続。
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *bufferedConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return c.Close()
 }
 
 // forward は片方向を最後まで流す。逆方向はまだ続いていることがあるため、書き込み側だけを閉じる。

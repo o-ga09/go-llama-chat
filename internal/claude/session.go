@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	linux "github.com/goccy/go-linux"
@@ -47,9 +48,23 @@ type live struct {
 }
 
 func (l *live) close() {
+	l.stopTimer()
+	l.gate.gateway.close()
 	l.cancel()
 	if err := l.vm.Close(); err != nil {
 		slog.Error("stop linux", "error", err)
+	}
+}
+
+// expire は、使われないまま時間が過ぎたら fn を呼ぶ。
+func (l *live) expire(fn func()) {
+	l.stopTimer()
+	l.timer = time.AfterFunc(idleTimeout, fn)
+}
+
+func (l *live) stopTimer() {
+	if l.timer != nil {
+		l.timer.Stop()
 	}
 }
 
@@ -64,31 +79,41 @@ func (c *Client) acquire(sessionID string) (*live, error) {
 	l := c.lives[sessionID]
 	if l != nil {
 		l.busy = true
-		l.timer.Stop()
+		l.stopTimer()
 	}
 	return l, nil
 }
 
-func (c *Client) start(sessionID, workDir string, settings Settings) (*live, error) {
+// start は作業環境を起動する。会話に割り当てるには assign を呼ぶ。
+func (c *Client) start(workDir string, settings Settings) (*live, error) {
+	// 一部を写せなくても、作業はできる。
+	if err := syncHome(c.userDir, c.configDir); err != nil {
+		slog.Warn("copy claude settings", "error", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := newGate(ctx, settings)
-	g.dial = c.dial
+	g.dial, g.trusted, g.github = c.dial, pluginHosts(c.configDir), c.github
+	g.gateway = newGateway(ctx, g, readMCPServers(c.mcpConfig))
 	vm, err := c.startMachine(g, workDir)
 	if err != nil {
+		g.gateway.close()
 		cancel()
 		return nil, err
 	}
-	l := &live{vm: vm, gate: g, cancel: cancel, busy: true}
-	l.timer = time.AfterFunc(idleTimeout, func() { c.discardIdle(sessionID, l) })
-	l.timer.Stop()
+	return &live{vm: vm, gate: g, cancel: cancel}, nil
+}
+
+// assign は、作業環境を会話のものにする。
+func (c *Client) assign(sessionID string, l *live) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		go l.close()
-		return nil, ErrNotReady
+		return ErrNotReady
 	}
+	l.busy = true
 	c.lives[sessionID] = l
-	return l, nil
+	return nil
 }
 
 // release は占有を終える。環境が使えなければ捨て、使えれば次の発言に備えて残す。
@@ -103,7 +128,7 @@ func (c *Client) release(sessionID string, l *live) {
 		unused = append(unused, l)
 	default:
 		l.busy, l.lastUsed = false, time.Now()
-		l.timer.Reset(idleTimeout)
+		l.expire(func() { c.discardIdle(sessionID, l) })
 		unused = c.evict(maxIdle)
 	}
 	c.mu.Unlock()
@@ -127,7 +152,6 @@ func (c *Client) evict(keep int) []*live {
 	slices.SortFunc(idles, func(a, b idle) int { return b.l.lastUsed.Compare(a.l.lastUsed) })
 	var unused []*live
 	for _, i := range idles[min(keep, len(idles)):] {
-		i.l.timer.Stop()
 		delete(c.lives, i.id)
 		unused = append(unused, i.l)
 	}
@@ -149,16 +173,20 @@ func (c *Client) discardIdle(sessionID string, l *live) {
 // closeIdle は、作業していない環境をすべて止める。ログインや設定を、次の作業から反映させる。
 func (c *Client) closeIdle() {
 	c.mu.Lock()
-	unused := c.evict(0)
+	unused, w := c.evict(0), c.warm
 	c.mu.Unlock()
 	for _, l := range unused {
 		l.close()
+	}
+	if w != nil {
+		c.discardWarm(w)
 	}
 }
 
 // process は、続けて依頼を受けるClaude Codeのプロセス。
 type process struct {
 	args      []string
+	dir       string
 	sessionID string // Claude Code側の会話のID
 	cmd       *linux.Cmd
 	stdin     io.WriteCloser
@@ -167,9 +195,9 @@ type process struct {
 }
 
 // ensureProcess は、同じ指定で動いているプロセスがあれば使い、なければ会話を引き継いで起動する。
-func (l *live) ensureProcess(ctx context.Context, args []string, resume string) error {
+func (l *live) ensureProcess(ctx context.Context, args []string, dir, resume string) error {
 	if l.proc != nil {
-		if slices.Equal(l.proc.args, args) && (resume == "" || resume == l.proc.sessionID) {
+		if slices.Equal(l.proc.args, args) && l.proc.dir == dir && (resume == "" || resume == l.proc.sessionID) {
 			return nil
 		}
 		// モデルや確認の仕方が変わった。
@@ -180,8 +208,8 @@ func (l *live) ensureProcess(ctx context.Context, args []string, resume string) 
 		full = append(slices.Clone(args), "--resume", resume)
 	}
 	cmd := l.vm.Command(l.vm.claude, full...)
-	p := &process{args: args, sessionID: resume, cmd: cmd, lines: make(chan streamLine), stderr: &tail{limit: maxStderrBytes}}
-	cmd.Stderr = p.stderr
+	p := &process{args: args, dir: dir, sessionID: resume, cmd: cmd, lines: make(chan streamLine), stderr: &tail{limit: maxStderrBytes}}
+	cmd.Stderr, cmd.Dir = p.stderr, dir
 	var err error
 	if p.stdin, err = cmd.StdinPipe(); err != nil {
 		return err
@@ -274,7 +302,8 @@ func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply
 				if err := ctx.Err(); err != nil {
 					return "", err
 				}
-				return "", errors.Join(fmt.Errorf("claude ended without a result: %s", p.stderr), p.cmd.Wait())
+				waitErr := p.cmd.Wait() // 終わるまで待ち、エラー出力をすべて受け取る
+				return "", errors.Join(fmt.Errorf("claude ended without a result: %s", p.stderr), waitErr)
 			}
 			if line.Type == "system" && line.Subtype == "init" {
 				p.sessionID = line.SessionID
@@ -318,10 +347,13 @@ func workspaceNote(hasFiles bool) string {
 // tail は最後の数KBだけを残す。
 type tail struct {
 	limit int
+	mu    sync.Mutex
 	data  []byte
 }
 
 func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.data = append(t.data, p...)
 	if over := len(t.data) - t.limit; over > 0 {
 		t.data = t.data[over:]
@@ -329,4 +361,8 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tail) String() string { return strings.TrimSpace(string(t.data)) }
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.TrimSpace(string(t.data))
+}

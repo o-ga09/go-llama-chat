@@ -30,8 +30,16 @@ type Config struct {
 	CacheDir string
 	// HostClaude は、すでに入っていてVMの中でも動くClaude Code。空なら、専用のものをダウンロードする。
 	HostClaude string
-	// UserSettings は、利用者が普段使っているClaude Codeの設定ファイル。確認の仕方の初期値に使う。
-	UserSettings string
+	// UserDir は、利用者が普段使っているClaude Codeの設定の置き場所（~/.claude）。
+	// 確認の仕方の初期値に使い、スキルなどを作業環境に写す。
+	UserDir string
+	// UserMCP は、普段のClaude CodeのMCPサーバーの設定ファイル（~/.claude.json）。
+	UserMCP string
+	// RepoStore は、GitHubから取得したリポジトリを保存しておく場所。ディスクが残らない環境で、
+	// オブジェクトストレージをマウントしたフォルダーなどを指定する。空なら使わない。
+	RepoStore string
+	// GitHubToken は、GitHubへの通信に付け足すトークンを返す。
+	GitHubToken func(ctx context.Context) (string, error)
 }
 
 // DefaultConfig はOSの標準の置き場所を使う Config を返す。
@@ -49,11 +57,13 @@ func DefaultConfig(vault string) (Config, error) {
 		return Config{}, fmt.Errorf("find home directory: %w", err)
 	}
 	return Config{
-		Vault:        vault,
-		ConfigDir:    filepath.Join(config, "go-llama-chat", "claude"),
-		CacheDir:     filepath.Join(cache, "go-llama-chat"),
-		HostClaude:   findHostClaude(),
-		UserSettings: filepath.Join(home, ".claude", "settings.json"),
+		Vault:       vault,
+		ConfigDir:   filepath.Join(config, "go-llama-chat", "claude"),
+		CacheDir:    filepath.Join(cache, "go-llama-chat"),
+		HostClaude:  findHostClaude(),
+		UserDir:     filepath.Join(home, ".claude"),
+		UserMCP:     filepath.Join(home, ".claude.json"),
+		GitHubToken: hostGitHubToken,
 	}, nil
 }
 
@@ -65,13 +75,20 @@ type Client struct {
 
 	env       *environment
 	configDir string
+	userDir   string
 	dial      dialFunc
+	github    *github
+	mcpConfig string
+	repoStore string
+	githubURL string // テストで差し替える
+	mirrors   sync.Mutex
 
 	mu      sync.Mutex
 	account *Account // nilなら未確認
 	login   *loginAttempt
 	running map[string]bool // 作業中の会話
 	lives   map[string]*live
+	warm    *warmup
 	closed  bool
 }
 
@@ -80,17 +97,29 @@ func New(cfg Config) (*Client, error) {
 	if err := os.MkdirAll(cfg.ConfigDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create claude config directory: %w", err)
 	}
+	if cfg.GitHubToken == nil {
+		cfg.GitHubToken = func(context.Context) (string, error) { return "", nil }
+	}
+	github, err := newGitHub(cfg.GitHubToken)
+	if err != nil {
+		return nil, fmt.Errorf("prepare github proxy: %w", err)
+	}
 	workspaces, err := newWorkspaces(cfg.Vault)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
-		Settings:   newSettingsStore(cfg.Vault, cfg.UserSettings),
+		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
 		Log:        newLog(cfg.Vault),
 		Workspaces: workspaces,
-		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude),
+		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, tools),
 		configDir:  cfg.ConfigDir,
+		userDir:    cfg.UserDir,
 		dial:       publicDialer.DialContext,
+		github:     github,
+		mcpConfig:  cfg.UserMCP,
+		repoStore:  cfg.RepoStore,
+		githubURL:  "https://github.com/",
 		running:    map[string]bool{},
 		lives:      map[string]*live{},
 	}, nil
@@ -99,7 +128,7 @@ func New(cfg Config) (*Client, error) {
 // PrepareEnvironment は、作業に必要なものをダウンロードし終えるまで待つ。
 // コンテナイメージに含めておけば、起動した後のダウンロードが要らなくなる。
 func PrepareEnvironment(ctx context.Context, cfg Config) error {
-	e := newEnvironment(cfg.CacheDir, cfg.HostClaude)
+	e := newEnvironment(cfg.CacheDir, cfg.HostClaude, tools)
 	err := e.download(ctx)
 	if err == nil {
 		err = e.load()

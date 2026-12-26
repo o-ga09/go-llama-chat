@@ -29,6 +29,33 @@ type fakeDelegate struct {
 
 	mu    sync.Mutex
 	tasks []claude.Task
+	warms []string
+}
+
+const localRepository = "/repos/app"
+
+func (d *fakeDelegate) Warm(_ context.Context, sessionID, resume string, r *session.CodeRepository) error {
+	path := ""
+	if r != nil {
+		path = r.Path
+	}
+	d.warms = append(d.warms, sessionID+"|"+resume+"|"+path)
+	return nil
+}
+
+func (d *fakeDelegate) Repositories() []claude.LocalRepository {
+	return []claude.LocalRepository{{Path: localRepository, Name: "app"}}
+}
+
+func (d *fakeDelegate) ValidateRepository(r session.CodeRepository) error {
+	if r.Path != localRepository {
+		return claude.ErrRepository
+	}
+	return nil
+}
+
+func (d *fakeDelegate) ImportBranches(_ context.Context, _ string, r session.CodeRepository) ([]string, error) {
+	return []string{"claude/feature/x"}, d.ValidateRepository(r)
 }
 
 func newFakeDelegate(t *testing.T, vault string) *fakeDelegate {
@@ -467,4 +494,47 @@ func TestClaudeAPI(t *testing.T) {
 	f.delegate.ready = false
 	status, _, _ = do(t, "POST", f.url+"/api/claude/login", `{"method":"claudeai"}`)
 	assert.Equal(t, 409, status)
+}
+
+func TestRepository(t *testing.T) {
+	f := newFixture(t, &fakeGenerator{tokens: []string{"手元の応答"}})
+	f.delegate.run = func(context.Context, claude.Task, func(claude.Event)) (claude.Result, error) {
+		return claude.Result{Repository: &session.DelegationRepository{Name: "app", Branch: "feature/x", Commits: 1, Importable: true}}, nil
+	}
+	withRepository := func(target, id, path string) string {
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(chatTo(target, id, "直して")), &body))
+		body["repository"] = map[string]string{"path": path}
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		return string(b)
+	}
+	_, _, body := do(t, "GET", f.url+"/api/repositories", "")
+	assert.JSONEq(t, `[{"path":"/repos/app","name":"app"}]`, body)
+
+	s := f.createSession(t)
+	status, _, _ := do(t, "POST", f.url+"/api/chat", withRepository("claude", s.ID, "/etc"))
+	assert.Equal(t, 400, status)
+	assert.Empty(t, f.saved(t, s.ID).Messages)
+	do(t, "POST", f.url+"/api/chat", withRepository("local", s.ID, localRepository))
+	assert.Nil(t, f.saved(t, s.ID).Repository, "手元のモデルには関係しないこと")
+	_, _, body = do(t, "POST", f.url+"/api/chat", withRepository("claude", s.ID, localRepository))
+	reply := lastMessage(t, body)
+	assert.Equal(t, "feature/x", reply.Delegation.Repository.Branch)
+	do(t, "POST", f.url+"/api/chat", chatTo("claude", s.ID, "続き"))
+	require.Len(t, f.delegate.tasks, 2)
+	for _, task := range f.delegate.tasks {
+		assert.Equal(t, &session.CodeRepository{Path: localRepository}, task.Repository, "続きでも同じリポジトリを使うこと")
+	}
+
+	status, _, body = do(t, "POST", f.url+"/api/sessions/"+s.ID+"/messages/"+reply.ID+"/repository", "")
+	require.Equal(t, 200, status)
+	assert.Contains(t, body, `"imported":["claude/feature/x"]`)
+
+	status, _, _ = do(t, "POST", f.url+"/api/claude/warm", `{"sessionId":"`+s.ID+`"}`)
+	assert.Equal(t, 202, status)
+	do(t, "POST", f.url+"/api/claude/warm", `{"repository":{"path":"/repos/app"}}`)
+	status, _, _ = do(t, "POST", f.url+"/api/claude/warm", `{"repository":{"path":"/etc"}}`)
+	assert.Equal(t, 400, status)
+	assert.Equal(t, []string{s.ID + "|claude-1|/repos/app", "||/repos/app"}, f.delegate.warms)
 }
