@@ -29,7 +29,8 @@ async function openSettings(options: ConstructorParameters<typeof FakeApi>[0] = 
   render(<App />);
   await userEvent.click(await screen.findByRole("button", { name: /会話/ }));
   await screen.findByText("回答");
-  await userEvent.click(screen.getByRole("button", { name: "設定" }));
+  await userEvent.click(screen.getByRole("button", { name: "ユーザーのメニュー" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "設定" }));
   return api;
 }
 
@@ -55,10 +56,11 @@ describe("アイコンの設定", () => {
     await waitFor(() => expect(imageIn(target)).toBeUndefined());
   });
 
-  it("閉じるボタンで設定を閉じる", async () => {
+  it("設定を閉じると、メニューのボタンにフォーカスが戻る", async () => {
     await openSettings();
     await userEvent.click(screen.getByRole("button", { name: "設定を閉じる" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ユーザーのメニュー" })).toHaveFocus();
   });
 
   it("画像として読めないファイルなら理由を表示する", async () => {

@@ -1,21 +1,11 @@
-import {
-  CirclePlus,
-  Cpu,
-  History,
-  MessageCircle,
-  PanelLeft,
-  Pin,
-  PinOff,
-  Settings,
-} from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { CirclePlus, Cpu, History, MessageCircle, PanelLeft, Pin, PinOff } from "lucide-react";
+import { type ReactNode, useId } from "react";
 import type { SessionSummary } from "../api/sessions";
 import { IconButton } from "../components/ui/layout";
 import {
   Brand,
   NewChatButton,
   PinButton,
-  ProfileName,
   SectionEmpty,
   SectionTitle,
   SessionButton,
@@ -25,16 +15,13 @@ import {
   SessionText,
   SessionTime,
   SessionTitle,
-  SidebarFooter,
   SidebarHeader,
   SidebarRoot,
   SidebarScroll,
 } from "../components/ui/sidebar";
-import { useProfile } from "../hooks/useProfile";
 import { usePinSession } from "../hooks/useSessions";
 import { relativeTime } from "../lib/relativeTime";
-import { DEFAULT_USER_NAME, UserIcon } from "./Avatar";
-import { SettingsDialog } from "./SettingsDialog";
+import { ProfileMenu } from "./ProfileMenu";
 
 type Props = {
   sessions: SessionSummary[];
@@ -74,23 +61,8 @@ export function Sidebar({ sessions, selectedId, onSelect, onClose }: Props) {
           sessions={sessions.filter((s) => !s.pinned)}
         />
       </SidebarScroll>
-      <ProfileFooter />
+      <ProfileMenu />
     </SidebarRoot>
-  );
-}
-
-function ProfileFooter() {
-  const profile = useProfile();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  return (
-    <SidebarFooter>
-      <UserIcon />
-      <ProfileName>{profile.data?.user.name || DEFAULT_USER_NAME}</ProfileName>
-      <IconButton aria-label="設定" onClick={() => setSettingsOpen(true)}>
-        <Settings size={18} />
-      </IconButton>
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
-    </SidebarFooter>
   );
 }
 
