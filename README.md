@@ -7,10 +7,10 @@
 
 ## 起動
 
-Go 1.27以上とNode.jsが必要です。
+Go 1.27以上とNode.js、pnpmが必要です。
 
 ```sh
-(cd web && npm ci && npm run build)
+(cd web && pnpm install && pnpm build)
 go run ./cmd/server -vault ~/path/to/vault
 ```
 
@@ -36,12 +36,14 @@ UIをバイナリに埋め込むため、`web/dist` がないと `cmd/server` �
 
 ```sh
 go run ./cmd/server -vault ~/path/to/vault  # APIサーバー
-cd web && npm run dev                       # http://localhost:5173 （/api は8080番へ中継）
+cd web && pnpm dev                          # http://localhost:5173 （/api は8080番へ中継）
 ```
 
 ```sh
 go test -race ./... && golangci-lint run ./...
-cd web && npm test && npm run typecheck && npm run lint && npm run format:check
+cd web && pnpm test && pnpm typecheck && pnpm lint && pnpm format:check
 ```
 
 画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（oxlintで検査しています）。
+
+Webのテストでは、APIを[MSW](https://mswjs.io/)で再現します（`web/src/test`）。ハンドラーのないリクエストがあると、テストは失敗します。

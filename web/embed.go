@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-// distはコミットしていないため、先に npm run build を実行しないとコンパイルできない。
+// distはコミットしていないため、先に pnpm build を実行しないとコンパイルできない。
 //
 //go:embed all:dist
 var dist embed.FS
