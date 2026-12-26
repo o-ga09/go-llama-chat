@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -13,10 +14,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/config"
+	"github.com/o-ga09/go-llama-chat/internal/llm"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
-	"github.com/o-ga09/go-llama-chat/internal/stubllm"
 	"github.com/o-ga09/go-llama-chat/web"
 )
 
@@ -31,15 +33,16 @@ func main() {
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
 	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
+	llmConfig := config.BindLLM(flag.CommandLine)
 	flag.Parse()
 
-	if err := run(*addr, *vault, *googleClientID); err != nil {
+	if err := run(*addr, *vault, *googleClientID, llmConfig); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(addr, vault, googleClientID string) error {
+func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err error) {
 	if vault == "" {
 		return fmt.Errorf("vault directory is required: set -vault or %s", vaultEnv)
 	}
@@ -48,9 +51,18 @@ func run(addr, vault, googleClientID string) error {
 		return err
 	}
 
-	// LLM実行コア（#1）ができたら、ここを差し替える。
-	generator := stubllm.Echo{}
-	slog.Warn("LLM core is not connected; replies come from the development stub")
+	cfg, err := llmConfig.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("LLM settings: %w", err)
+	}
+	// 読み込みは中断できないため、シグナルを捕捉する前に行い、Ctrl+Cで終了できるようにする。
+	slog.Info("loading model", "path", cfg.Model)
+	engine, err := llm.Open(cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, engine.Close()) }()
+	slog.Info("model loaded", "name", engine.ModelName(), "context_size", engine.ContextSize())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -60,7 +72,7 @@ func run(addr, vault, googleClientID string) error {
 		Handler: server.New(server.Config{
 			Sessions:       sessions,
 			Profiles:       profile.NewVaultRepository(vault),
-			Generator:      generator,
+			Generator:      engine,
 			Static:         web.Dist(),
 			GoogleClientID: googleClientID,
 		}),
