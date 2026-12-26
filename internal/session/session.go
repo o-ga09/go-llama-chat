@@ -67,6 +67,7 @@ type Repository interface {
 	// List は更新の新しい順に返す。
 	List(ctx context.Context) ([]Summary, error)
 	// Update は読み込み・fnの適用・保存を不可分に行い、更新後のセッションを返す。
+	// ほかの更新と重なると、読み直した会話でfnを呼び直すことがある。
 	// 存在しないIDに対しては ErrNotFound を返す。
 	Update(ctx context.Context, id string, fn func(*Session)) (*Session, error)
 }

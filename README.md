@@ -17,7 +17,8 @@ http://127.0.0.1:8080 を開きます。
 
 | フラグ | 環境変数 | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `-vault` | `GO_LLAMA_CHAT_VAULT` | なし（必須） | 会話履歴を保存するVaultのルート |
+| `-vault` | `GO_LLAMA_CHAT_VAULT` | なし（`-bucket` がなければ必須） | 会話履歴などを保存するVaultのルート |
+| `-bucket` | `GO_LLAMA_CHAT_BUCKET` | なし | Vaultの代わりに使う、Cloud Storageの保存先（[Cloud Storageに保存する](#cloud-storageに保存する)） |
 | `-addr` | `GO_LLAMA_CHAT_ADDR` | `127.0.0.1:8080` | 待ち受けアドレス。認証がないため、外部には公開しないでください |
 | `-repo-store` | `GO_LLAMA_CHAT_REPO_STORE` | なし | GitHubから取得したリポジトリを保存しておくフォルダー（[リポジトリ](#リポジトリ)） |
 | `-claude-store` | `GO_LLAMA_CHAT_CLAUDE_STORE` | なし | Claudeのログイン情報と設定を残しておくフォルダー（[ディスクが残らない環境で使う](#ディスクが残らない環境で使う)） |
@@ -75,7 +76,22 @@ system_prompt: |
 
 添付したファイルは `chats/attachments/<id>/` に保存し、ノートから埋め込みで参照します。
 
-保存先は `internal/session` の `Repository`（会話）と `AttachmentStore`（添付ファイル）のインターフェースで差し替えられます。
+### Cloud Storageに保存する
+
+`-bucket gs://<バケット>/<フォルダー>` を指定すると、Vaultに保存するものをすべて、Vaultの代わりにCloud Storageに保存します。`-vault` も指定していれば、`-bucket` を優先します。
+
+```sh
+gcloud auth application-default login  # 手元で動かすとき。最初に1回だけ
+go run ./cmd/server -bucket gs://my-bucket/data -model ~/path/to/model.gguf
+```
+
+- **会話も添付もそのまま読める形で置きます。自分だけが読めるバケットを指定してください。** バケットは作られません。必要な権限は、Storage オブジェクト ユーザー（`roles/storage.objectUser`）です
+- 認証には、Google Cloudの[アプリケーションのデフォルト認証情報](https://cloud.google.com/docs/authentication/application-default-credentials)を使います。このアプリの設定には書きません。Cloud Runでは、サービスアカウントの権限で動きます
+- 配置はVaultと同じです。ただし `<id>.md` は、会話の右上の「ノートを書き出す」を押したときにだけ作ります。続きを話した後は、もう一度押すと新しくなります
+- 複数のプロセスが同じ会話を同時に更新しても、どちらの変更も残ります
+- Vaultにある会話や添付は移しません。手元のVaultとの同期もしません
+
+差し替えられるインターフェースは、`internal/session` の `Repository`（会話）と `AttachmentStore`（添付ファイル）、`internal/storage` の `Store`（そのほか）です。
 
 ## ファイルの添付
 
@@ -200,13 +216,9 @@ go-linuxはLinuxカーネルを含むため、ビルドしたバイナリやコ�
 
 ## Cloud Runで動かす
 
-自分だけが開けるサービスとして、Cloud Runで動かせます。手元のモデルは含めず、[Claudeだけを使います](#手元のモデルを使わない)。使わない間は止まり、かかるのはイメージと設定の保管料だけです。
+自分だけが開けるサービスとして、Cloud Runで動かせます。手元のモデルは含めず、[Claudeだけを使います](#手元のモデルを使わない)。使わない間は止まり、かかるのはイメージ、会話、設定の保管料だけです。
 
-**まだ準備の段階です。** 次の制限があります。
-
-- Claudeにログインできますが、作業環境に必要なメモリがないため、依頼するとエラーになります
-- 会話と、画面で変えた設定は、しばらく使わずにサービスが止まると消えます。Claudeへのログインと、[送った設定](#普段のclaude-codeの設定を送る)は残ります
-- 添付できるのは、1ファイル32MiBまでです
+**まだ準備の段階です。** Claudeにログインできますが、作業環境に必要なメモリがないため、依頼するとエラーになります。
 
 ### デプロイ
 
@@ -225,9 +237,9 @@ gcloud auth configure-docker asia-northeast1-docker.pkg.dev  # 最初に1回だ�
 - サービスは、認証のないアクセスを受け付けません。`open` は、自分のGoogle Cloudのログインを付けて中継します。開けるのは、プロジェクトのオーナーか、Cloud Run 起動元（`roles/run.invoker`）のロールを持つ人だけです。**アプリには認証がないため、サービスを公開しないでください**
 - イメージには、作業環境に必要なもの（`-prepare-claude` で取得するもの）を入れてあります。起動した後にダウンロードはしません。Claude Codeは、アプリを変更してビルドし直すと新しくなります
 - イメージは非公開のレジストリに置きます。公開しないでください（[バイナリの配布](#バイナリの配布)）
-- 1 CPU、メモリ1GiBで、最大1台です。会話とファイルもメモリに置きます。作業環境は4GiBのメモリが必要なため、このサービスの中では動きません
-- Claudeのログイン情報は、非公開のCloud Storageのバケット（`<GCPプロジェクト>-go-llama-chat`）に置きます。読めるのは、このサービスと、プロジェクトのCloud Storageを読める人だけです
-- やめるときは `./scripts/cloudrun.sh clean` で、作ったものを、ログイン情報も含めてすべて消します
+- 1 CPU、メモリ1GiBで、最大1台です。作業環境は4GiBのメモリが必要なため、このサービスの中では動きません
+- 会話、添付、画面で変えた設定と、Claudeのログイン情報は、非公開のCloud Storageのバケット（`<GCPプロジェクト>-go-llama-chat`）に置き、サービスが止まっても残ります。読めるのは、このサービスと、プロジェクトのCloud Storageを読める人だけです
+- やめるときは `./scripts/cloudrun.sh clean` で、作ったものを、**会話と添付、ログイン情報も含めて**すべて消します。元には戻せません
 
 ### 普段のClaude Codeの設定を送る
 
@@ -251,7 +263,7 @@ gh auth token | ./scripts/cloudrun.sh token
 
 ## アイコン
 
-サイドバー下部のユーザーを押し、「設定」からユーザーとエージェントのアイコンを変更できます。設定はVaultの `.go-llama-chat/profile.json` に保存します。
+サイドバー下部のユーザーを押し、「設定」からユーザーとエージェントのアイコンを変更できます。設定は会話と同じ保存先の `.go-llama-chat/profile.json` に保存します。
 
 - ユーザー: Googleアカウント、設定した画像、既定のアイコンの順に使います
 - エージェント: 設定した画像、既定のアイコンの順に使います
@@ -287,6 +299,8 @@ cd web && pnpm test && pnpm typecheck && pnpm lint && pnpm format:check
 画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（oxlintで検査しています）。
 
 `internal/claude` のテストは、Claude Codeの代わりにシェルスクリプトを、go-linuxに含まれる最小のLinuxで動かします。ダウンロードもログインも不要です。
+
+Cloud Storageを使うテストは、[fake-gcs-server](https://github.com/fsouza/fake-gcs-server)をテストの中で動かします。Google Cloudのアカウントは不要です。
 
 `internal/llm` のテストは、決まった文字列だけを生成する極小のGGUFモデルをその場で作り、実際の推論エンジンで動かします。モデルの用意は不要です。
 

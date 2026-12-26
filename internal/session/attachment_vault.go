@@ -45,14 +45,20 @@ func (s *VaultAttachmentStore) Save(_ context.Context, sessionID, name string, r
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create attachments directory: %w", err)
 	}
-	id := randomHex(8)
-	if ext := strings.ToLower(filepath.Ext(name)); extensionPattern.MatchString(ext) {
-		id += ext
-	}
+	id := newAttachmentID(name)
 	if err := atomicfile.WriteFrom(filepath.Join(dir, id), r); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// newAttachmentID は、元の拡張子を残したIDを発行する。
+func newAttachmentID(name string) string {
+	id := randomHex(8)
+	if ext := strings.ToLower(filepath.Ext(name)); extensionPattern.MatchString(ext) {
+		id += ext
+	}
+	return id
 }
 
 func (s *VaultAttachmentStore) Open(_ context.Context, sessionID, id string) (io.ReadSeekCloser, error) {

@@ -19,6 +19,8 @@ import (
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
+	"github.com/o-ga09/go-llama-chat/internal/storage/storagetest"
 )
 
 // fakeGenerator は渡されたトークンを順に返し、受け取った会話を記録する。
@@ -74,12 +76,27 @@ func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
 	delegate := newFakeDelegate(t, vault)
 	srv := httptest.NewServer(server.New(server.Config{
-		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewVaultRepository(vault),
-		Generator: generator, Static: static, GoogleClientID: "client-id",
+		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewStoreRepository(storage.NewDir(vault)),
+		StorageName: "Vault", Generator: generator, Static: static, GoogleClientID: "client-id",
 		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
 	}))
 	t.Cleanup(srv.Close)
 	return fixture{repo: repo, gen: gen, delegate: delegate, vault: vault, url: srv.URL}
+}
+
+// newBucketFixture は、会話と添付をCloud Storageに保存するサーバーを起動する。
+func newBucketFixture(t *testing.T, gen *fakeGenerator) (fixture, *storage.Bucket) {
+	t.Helper()
+	b := storagetest.NewBucket(t)
+	repo := session.NewBucketRepository(b)
+	delegate := newFakeDelegate(t, t.TempDir())
+	srv := httptest.NewServer(server.New(server.Config{
+		Sessions: repo, Attachments: session.NewBucketAttachmentStore(b), Profiles: profile.NewStoreRepository(b),
+		StorageName: "Cloud Storage", Notes: repo, Generator: gen, Static: fstest.MapFS{},
+		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
+	}))
+	t.Cleanup(srv.Close)
+	return fixture{repo: repo, gen: gen, delegate: delegate, url: srv.URL}, b
 }
 
 func (f fixture) createSession(t *testing.T) *session.Session {
@@ -125,6 +142,59 @@ func events(t *testing.T, body string) []string {
 		out = append(out, data)
 	}
 	return out
+}
+
+func TestStorage_Vault(t *testing.T) {
+	f := newFixture(t, &fakeGenerator{})
+	status, _, body := do(t, "GET", f.url+"/api/storage", "")
+	assert.Equal(t, 200, status)
+	assert.JSONEq(t, `{"name":"Vault","exportsNotes":false}`, body)
+	status, _, _ = do(t, "POST", f.url+"/api/sessions/"+f.createSession(t).ID+"/note", "")
+	assert.Equal(t, 404, status, "いつも書き出しているため、求める必要がない")
+}
+
+func TestStorage_Bucket(t *testing.T) {
+	f, b := newBucketFixture(t, &fakeGenerator{tokens: []string{"応答"}})
+	status, _, body := do(t, "GET", f.url+"/api/storage", "")
+	assert.Equal(t, 200, status)
+	assert.JSONEq(t, `{"name":"Cloud Storage","exportsNotes":true}`, body)
+
+	s := f.createSession(t)
+	video := f.upload(t, s.ID, "動画.mp4", "0123456789")
+	status, _, body = do(t, "POST", f.url+"/api/chat", chatBodyWithFiles(s.ID, "見て",
+		filePart{MediaType: "video/mp4", Filename: "動画.mp4", URL: attachmentPath(s.ID, video)}))
+	require.Equal(t, 200, status, body)
+
+	t.Run("正常系: 動画の一部だけを返せる", func(t *testing.T) {
+		status, header, body := do(t, "GET", f.url+attachmentPath(s.ID, video), "", "Range", "bytes=7-")
+		assert.Equal(t, 206, status)
+		assert.Equal(t, "789", body)
+		assert.Equal(t, "bytes 7-9/10", header.Get("Content-Range"))
+	})
+	t.Run("異常系: 大きすぎる添付は、何も残さずに断る", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), "POST", f.url+"/api/sessions/"+s.ID+"/attachments?name=a.bin",
+			io.LimitReader(zeros{}, 200<<20+1))
+		require.NoError(t, err)
+		res, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		_ = res.Body.Close()
+		assert.Equal(t, 413, res.StatusCode)
+		objects, err := b.List(t.Context(), "chats/attachments/"+s.ID)
+		require.NoError(t, err)
+		assert.Len(t, objects, 1)
+	})
+	t.Run("正常系: 求めたときにだけ、ノートを書き出す", func(t *testing.T) {
+		status, _, body := do(t, "POST", f.url+"/api/sessions/"+s.ID+"/note", "")
+		assert.Equal(t, 200, status)
+		assert.JSONEq(t, `{"location":"gs://test/data/chats/`+s.ID+`.md"}`, body)
+		note, err := b.Read(t.Context(), "chats/"+s.ID+".md")
+		require.NoError(t, err)
+		assert.Contains(t, string(note), "応答")
+	})
+	t.Run("異常系: 存在しない会話のノート", func(t *testing.T) {
+		status, _, _ := do(t, "POST", f.url+"/api/sessions/20261226-120000-00000000/note", "")
+		assert.Equal(t, 404, status)
+	})
 }
 
 func TestSessions(t *testing.T) {

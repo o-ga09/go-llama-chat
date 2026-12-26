@@ -91,7 +91,7 @@ const sessionUrl = (sessionId: string) => `/api/sessions/${encodeURIComponent(se
 export const workspaceFileUrl = (sessionId: string, path: string) =>
   `${sessionUrl(sessionId)}/files/${path.split("/").map(encodeURIComponent).join("/")}`;
 
-/** 選んだファイルをVaultに保存し、更新後の発言を受け取る。 */
+/** 選んだファイルを会話と同じ保存先に残し、更新後の発言を受け取る。 */
 export const saveWorkspaceFiles = (sessionId: string, messageId: string, paths: string[]) =>
   requestJson<Message>(
     `${sessionUrl(sessionId)}/messages/${encodeURIComponent(messageId)}/files`,

@@ -49,6 +49,7 @@ import { Alert } from "../components/ui/layout";
 import { useChatActions } from "../hooks/useChatActions";
 import { useAnswerAccess, useClaude, useImportRepository, useSaveFiles } from "../hooks/useClaude";
 import { useElapsed } from "../hooks/useElapsed";
+import { useStorage } from "../hooks/useStorage";
 import { useClaudeOnly } from "../hooks/useSessions";
 import { formatDuration } from "../lib/duration";
 import { formatFileSize } from "../lib/fileSize";
@@ -324,6 +325,7 @@ export function DelegationFiles({
 }) {
   const { sessionId = "" } = useChatActions();
   const { mutate: save, isPending, error } = useSaveFiles();
+  const storageName = useStorage().data?.name ?? "Vault";
   const unsaved = files.filter((f) => !f.savedPath && !f.expired).map((f) => f.path);
   const savePaths = (paths: string[]) => save({ sessionId, messageId, paths });
   return (
@@ -332,7 +334,7 @@ export function DelegationFiles({
         <CardHeading>作ったファイル</CardHeading>
         {unsaved.length > 0 && (
           <TextButton disabled={isPending} onClick={() => savePaths(unsaved)}>
-            すべてVaultに保存
+            すべて{storageName}に保存
           </TextButton>
         )}
       </CardHeader>
@@ -359,7 +361,7 @@ export function DelegationFiles({
           )}
           {!file.savedPath && !file.expired && (
             <SecondaryButton
-              aria-label={`${file.path}をVaultに保存`}
+              aria-label={`${file.path}を${storageName}に保存`}
               disabled={isPending}
               onClick={() => savePaths([file.path])}
             >

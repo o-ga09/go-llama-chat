@@ -18,6 +18,7 @@ import (
 
 	"github.com/o-ga09/go-llama-chat/internal/claude"
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 // fakeDelegate は、VMを起動せずに作業を再現する。設定・記録・作業場所は本物を使う。
@@ -62,7 +63,7 @@ func (d *fakeDelegate) ImportBranches(_ context.Context, _ string, r session.Cod
 
 func newFakeDelegate(t *testing.T, vault string) *fakeDelegate {
 	t.Helper()
-	client, err := claude.New(claude.Config{Vault: vault, ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()})
+	client, err := claude.New(claude.Config{Data: storage.NewDir(vault), ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return &fakeDelegate{Client: client, ready: true}

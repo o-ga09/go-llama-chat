@@ -13,6 +13,7 @@ import { ChatActionsContext, type SettingsTabName } from "../hooks/useChatAction
 import { useChatRuntime } from "../hooks/useChatRuntime";
 import { useSessionList } from "../hooks/useSessions";
 import { DelegationLog } from "./DelegationLog";
+import { NoteExport } from "./NoteExport";
 import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { NewThread, Thread } from "./Thread";
@@ -83,6 +84,7 @@ export function ChatScreen() {
                       </IconButton>
                     )}
                     {title && <PaneTitle>{title}</PaneTitle>}
+                    {sessionId && <NoteExport key={sessionId} sessionId={sessionId} />}
                   </PaneHeader>
                 )}
                 {sessionId ? <Thread notice={notice} /> : <NewThread notice={notice} />}

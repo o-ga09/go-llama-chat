@@ -74,10 +74,14 @@ func (r *VaultRepository) List(_ context.Context) ([]Summary, error) {
 		}
 		summaries = append(summaries, s.Summary)
 	}
+	sortByUpdate(summaries)
+	return summaries, nil
+}
+
+func sortByUpdate(summaries []Summary) {
 	slices.SortFunc(summaries, func(a, b Summary) int {
 		return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(b.ID, a.ID))
 	})
-	return summaries, nil
 }
 
 func (r *VaultRepository) Update(_ context.Context, id string, fn func(*Session)) (*Session, error) {
@@ -105,6 +109,10 @@ func (r *VaultRepository) load(id string) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read session %s: %w", id, err)
 	}
+	return decode(id, data)
+}
+
+func decode(id string, data []byte) (*Session, error) {
 	var s Session
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("decode session %s: %w", id, err)
@@ -112,15 +120,23 @@ func (r *VaultRepository) load(id string) (*Session, error) {
 	return &s, nil
 }
 
-func (r *VaultRepository) save(s *Session) error {
+func encode(s *Session) ([]byte, error) {
 	var doc bytes.Buffer
 	enc := json.NewEncoder(&doc)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(s); err != nil {
-		return fmt.Errorf("encode session %s: %w", s.ID, err)
+		return nil, fmt.Errorf("encode session %s: %w", s.ID, err)
 	}
-	if err := atomicfile.Write(filepath.Join(r.dir, s.ID+".json"), doc.Bytes()); err != nil {
+	return doc.Bytes(), nil
+}
+
+func (r *VaultRepository) save(s *Session) error {
+	doc, err := encode(s)
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Write(filepath.Join(r.dir, s.ID+".json"), doc); err != nil {
 		return err
 	}
 	return atomicfile.Write(filepath.Join(r.dir, s.ID+".md"), renderMarkdown(s))

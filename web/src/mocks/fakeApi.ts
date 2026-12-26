@@ -10,6 +10,7 @@ import {
   type LoginMethod,
 } from "../api/claude";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
+import type { Storage } from "../api/storage";
 import type { Attachment, CodeRepository, Delegation, Message, Session } from "../api/sessions";
 import { readyClaude, simulateDownload, simulateLogin } from "./fakeClaude";
 
@@ -147,6 +148,8 @@ type Options = {
   sessions?: Session[];
   /** 手元のモデルの名前。空文字なら、すべての発言にClaudeが答える。 */
   model?: string;
+  /** 省略するとVault。 */
+  storage?: Storage;
   /** 設定すると、画面にGoogle連携が現れる。 */
   googleClientId?: string;
   /** 発言を受け取るたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して応答を進める。 */
@@ -192,6 +195,7 @@ export class FakeApi {
   /** 先に起動するように頼まれた内容。 */
   readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
   private readonly model: string;
+  private readonly storage: Storage;
   private readonly repositories: LocalRepository[];
   private readonly remoteLogin: boolean;
   private readonly onChat: Options["onChat"];
@@ -212,6 +216,7 @@ export class FakeApi {
     } = options;
     this.sessions = sessions;
     this.model = options.model ?? "mock-model";
+    this.storage = options.storage ?? { name: "Vault", exportsNotes: false };
     this.onChat = options.onChat;
     this.onDelegate = options.onDelegate;
     this.claude = claude;
@@ -232,6 +237,7 @@ export class FakeApi {
   get handlers() {
     return [
       http.get("/api/model", () => HttpResponse.json({ name: this.model })),
+      http.get("/api/storage", () => HttpResponse.json(this.storage)),
       http.get("/api/profile", () => HttpResponse.json(this.profile)),
       http.put<{ owner: IconOwner }, { icon: string }>(
         "/api/profile/icons/:owner",
@@ -272,6 +278,11 @@ export class FakeApi {
           session.pinned = (await request.json()).pinned;
           return HttpResponse.json(session);
         },
+      ),
+      http.post<{ id: string }>("/api/sessions/:id/note", ({ params }) =>
+        this.storage.exportsNotes && this.find(params.id)
+          ? HttpResponse.json({ location: `gs://mock/data/chats/${params.id}.md` })
+          : notFound(),
       ),
       http.post<{ id: string }>("/api/sessions/:id/attachments", async ({ params, request }) => {
         if (!this.find(params.id)) return notFound();

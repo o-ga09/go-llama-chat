@@ -1,20 +1,22 @@
 package claude
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
-	"sync"
 
-	"github.com/o-ga09/go-llama-chat/internal/atomicfile"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
-// settingsDir はVaultの中でアプリの設定を置く場所。プロフィールと同じ隠しフォルダーを使う。
-const settingsDir = ".go-llama-chat"
+// アプリの設定と記録を置く場所。プロフィールと同じ隠しフォルダーを使う。
+const (
+	settingsName = ".go-llama-chat/claude.json"
+	logName      = ".go-llama-chat/delegations.jsonl"
+)
 
 // ErrInvalidSettings は設定の値が不正なことを表す。
 var ErrInvalidSettings = errors.New("invalid claude settings")
@@ -57,26 +59,28 @@ func (s Settings) Validate() error {
 	return nil
 }
 
-// SettingsStore はVault内の .go-llama-chat/claude.json に設定を保存する。
+// SettingsStore は保存先の .go-llama-chat/claude.json に設定を保存する。
 type SettingsStore struct {
-	path         string
+	data         storage.Store
 	userSettings string
-	mu           sync.Mutex
 }
 
-func newSettingsStore(vault, userSettings string) *SettingsStore {
-	return &SettingsStore{path: filepath.Join(vault, settingsDir, "claude.json"), userSettings: userSettings}
+func newSettingsStore(data storage.Store, userSettings string) *SettingsStore {
+	return &SettingsStore{data: data, userSettings: userSettings}
 }
 
 // Get は設定を返す。まだ選んでいなければ、確認の仕方は普段のClaude Codeの設定に合わせる。
 func (s *SettingsStore) Get() (Settings, error) {
-	settings := Settings{Suggest: true, AllowedHosts: []string{}}
-	data, err := os.ReadFile(s.path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	data, err := s.data.Read(context.Background(), settingsName)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return Settings{}, fmt.Errorf("read claude settings: %w", err)
-	default:
+	}
+	return s.decode(data)
+}
+
+func (s *SettingsStore) decode(data []byte) (Settings, error) {
+	settings := Settings{Suggest: true, AllowedHosts: []string{}}
+	if data != nil {
 		if err := json.Unmarshal(data, &settings); err != nil {
 			return Settings{}, fmt.Errorf("decode claude settings: %w", err)
 		}
@@ -89,24 +93,23 @@ func (s *SettingsStore) Get() (Settings, error) {
 
 // Update は読み込み・fnの適用・保存を不可分に行い、更新後の設定を返す。
 func (s *SettingsStore) Update(fn func(*Settings)) (Settings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	settings, err := s.Get()
+	var updated Settings
+	err := s.data.Update(context.Background(), settingsName, func(old []byte) ([]byte, error) {
+		settings, err := s.decode(old)
+		if err != nil {
+			return nil, err
+		}
+		fn(&settings)
+		if err := settings.Validate(); err != nil {
+			return nil, err
+		}
+		updated = settings
+		return json.MarshalIndent(settings, "", "  ")
+	})
 	if err != nil {
-		return Settings{}, err
+		return Settings{}, fmt.Errorf("update claude settings: %w", err)
 	}
-	fn(&settings)
-	if err := settings.Validate(); err != nil {
-		return Settings{}, err
-	}
-	data, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return Settings{}, fmt.Errorf("encode claude settings: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return Settings{}, fmt.Errorf("create settings directory: %w", err)
-	}
-	return settings, atomicfile.Write(s.path, data)
+	return updated, nil
 }
 
 // inheritedMode はClaude Codeの設定の permissions.defaultMode を読む。

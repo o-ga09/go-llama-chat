@@ -35,6 +35,10 @@ type Config struct {
 	Sessions    session.Repository
 	Attachments session.AttachmentStore
 	Profiles    profile.Repository
+	// StorageName は、画面に表示する保存先の名前。
+	StorageName string
+	// Notes は、求められたときに会話のノートを書き出す。いつも書き出す保存先ならnil。
+	Notes session.NoteExporter
 	// Generator は手元のモデル。nilなら、すべての発言にClaudeが答える。
 	Generator Generator
 	// 以下は、Claudeへの委任に使う。
@@ -60,10 +64,12 @@ func New(cfg Config) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/model", s.getModel)
+	mux.HandleFunc("GET /api/storage", s.getStorage)
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("POST /api/sessions", s.createSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.updateSession)
+	mux.HandleFunc("POST /api/sessions/{id}/note", s.exportNote)
 	mux.HandleFunc("POST /api/sessions/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/sessions/{id}/attachments/{attachmentID}", s.getAttachment)
 	mux.HandleFunc("GET /api/sessions/{id}/files/{path...}", s.getWorkspaceFile)
@@ -102,6 +108,28 @@ func (s *server) getModel(w http.ResponseWriter, _ *http.Request) {
 		name = s.Generator.ModelName()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": name})
+}
+
+func (s *server) getStorage(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, struct {
+		Name string `json:"name"`
+		// ExportsNotes がtrueなら、画面にノートを書き出すボタンを出す。
+		ExportsNotes bool `json:"exportsNotes"`
+	}{s.StorageName, s.Notes != nil})
+}
+
+// exportNote は、会話をObsidianで読めるノートとして保存先に書き出す。
+func (s *server) exportNote(w http.ResponseWriter, r *http.Request) {
+	if s.Notes == nil {
+		writeError(w, http.StatusNotFound, "notes are always up to date in this storage")
+		return
+	}
+	location, err := s.Notes.ExportNote(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeRepositoryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"location": location})
 }
 
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
