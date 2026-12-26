@@ -148,6 +148,8 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 	go func() {
 		defer close(attempt.done)
 		defer cancel()
+		// Claude Codeだけを止めても、子プロセスが残って終わらないことがあるため、VMごと止める。
+		defer context.AfterFunc(loginCtx, func() { _ = vm.Close() })()
 		waitErr := cmd.Wait()
 		if err := errors.Join(waitErr, stdin.Close(), vm.Close()); err != nil && loginCtx.Err() == nil {
 			slog.Error("claude login", "error", err)

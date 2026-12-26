@@ -414,6 +414,28 @@ esac`, port, port))
 	assert.False(t, account.LoggedIn)
 }
 
+func TestLogin_RetryAndQuitWhileWaiting(t *testing.T) {
+	// ブラウザでの認証を待つ間、子プロセスも残っている。
+	c := newTestClient(t, `
+"$BROWSER" "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A$((20000 + $$ % 20000))%2Fcallback"
+sleep 60 &
+sleep 60`)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range 2 {
+			_, err := c.Login(t.Context(), LoginClaude)
+			assert.NoError(t, err)
+		}
+		c.cancelLogin()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(15 * time.Second):
+		require.FailNow(t, "やり直しか終了で固まった")
+	}
+}
+
 func TestCallbackPort(t *testing.T) {
 	const redirect = "redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback"
 	tests := []struct {
