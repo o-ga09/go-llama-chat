@@ -6,6 +6,12 @@ export const TargetTrigger = styled(
   "inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full bg-bubble px-3 font-medium hover:bg-line data-[target=claude]:bg-remote-soft data-[target=claude]:text-remote pointer-coarse:min-h-11 [&>svg]:shrink-0",
 );
 
+/** 相手が1つしかなく、選べないとき。 */
+export const FixedTarget = styled(
+  "span",
+  "inline-flex min-h-9 shrink-0 items-center gap-2 px-2 font-medium text-remote [&>svg]:shrink-0",
+);
+
 export const TargetLabel = styled("span", "truncate");
 
 export const TargetMenu = styled(

@@ -49,6 +49,7 @@ import { Alert } from "../components/ui/layout";
 import { useChatActions } from "../hooks/useChatActions";
 import { useAnswerAccess, useClaude, useImportRepository, useSaveFiles } from "../hooks/useClaude";
 import { useElapsed } from "../hooks/useElapsed";
+import { useClaudeOnly } from "../hooks/useSessions";
 import { formatDuration } from "../lib/duration";
 import { formatFileSize } from "../lib/fileSize";
 
@@ -80,6 +81,7 @@ export function DelegationOffer({ delegation, answerable, ...props }: OfferProps
 
 function DeclineButton({ messageId }: { messageId: string }) {
   const { answerDelegation } = useChatActions();
+  if (useClaudeOnly()) return null;
   return (
     <SecondaryButton onClick={() => answerDelegation(messageId, { action: "decline" })}>
       手元のモデルで答える

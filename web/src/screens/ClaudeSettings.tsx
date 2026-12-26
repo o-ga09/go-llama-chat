@@ -29,10 +29,12 @@ import {
 } from "../components/ui/settings";
 import { CheckLabel, CheckText } from "../components/ui/delegation";
 import { useClaude, useLoginClaude, useUpdateClaude } from "../hooks/useClaude";
+import { useClaudeOnly } from "../hooks/useSessions";
 
 export function ClaudeSettings() {
   const { data: claude, error: loadError } = useClaude();
   const { mutate: update, error: updateError } = useUpdateClaude();
+  const claudeOnly = useClaudeOnly();
   const error = updateError ?? loadError;
   const change = (changes: Partial<Settings>) =>
     claude && update(() => updateClaudeSettings({ ...claude.settings, ...changes }));
@@ -49,17 +51,19 @@ export function ClaudeSettings() {
             <AccountRow account={claude.account} onLogout={() => update(logoutClaude)} />
           )}
           <ModeSection mode={claude.settings.mode} onChange={(mode) => change({ mode })} />
-          <CheckLabel>
-            <input
-              type="checkbox"
-              checked={claude.settings.suggest}
-              onChange={(event) => change({ suggest: event.target.checked })}
-            />
-            <CheckText>
-              手元のモデルでは難しいとき、Claudeに任せる
-              <SettingsNote>外すと、宛先でClaudeを選んだときだけ使います</SettingsNote>
-            </CheckText>
-          </CheckLabel>
+          {!claudeOnly && (
+            <CheckLabel>
+              <input
+                type="checkbox"
+                checked={claude.settings.suggest}
+                onChange={(event) => change({ suggest: event.target.checked })}
+              />
+              <CheckText>
+                手元のモデルでは難しいとき、Claudeに任せる
+                <SettingsNote>外すと、宛先でClaudeを選んだときだけ使います</SettingsNote>
+              </CheckText>
+            </CheckLabel>
+          )}
           <ModelRow model={claude.settings.model} onChange={(model) => change({ model })} />
           {claude.settings.mode === "manual" && (
             <AllowedHosts
@@ -183,11 +187,21 @@ function AccountRow({ account, onLogout }: AccountRowProps) {
   );
 }
 
-const modes: { value: ClaudeMode; name: string; note: string; remote?: boolean }[] = [
+type ModeChoice = {
+  value: ClaudeMode;
+  name: string;
+  note: string;
+  /** 手元のモデルがないときの説明。 */
+  claudeOnlyNote?: string;
+  remote?: boolean;
+};
+
+const modes: ModeChoice[] = [
   {
     value: "manual",
     name: "確認する",
     note: "任せる前と、新しい相手に接続する前に尋ねます",
+    claudeOnlyNote: "新しい相手に接続する前に尋ねます",
   },
   {
     value: "auto",
@@ -207,6 +221,7 @@ type ModeSectionProps = { mode: ClaudeMode; onChange: (mode: ClaudeMode) => void
 
 function ModeSection({ mode, onChange }: ModeSectionProps) {
   const id = useId();
+  const claudeOnly = useClaudeOnly();
   return (
     <div>
       <SettingTitle id={id}>確認の仕方</SettingTitle>
@@ -215,14 +230,14 @@ function ModeSection({ mode, onChange }: ModeSectionProps) {
         value={mode}
         onValueChange={(value) => onChange(value as ClaudeMode)}
       >
-        {modes.map(({ value, name, note, remote }) => (
+        {modes.map(({ value, name, note, claudeOnlyNote, remote }) => (
           <ModeOption key={value}>
             <ModeRadio value={value} aria-label={name}>
               <ModeDot />
             </ModeRadio>
             <ModeText>
               {name}
-              <ModeNote data-remote={!!remote}>{note}</ModeNote>
+              <ModeNote data-remote={!!remote}>{(claudeOnly && claudeOnlyNote) || note}</ModeNote>
             </ModeText>
           </ModeOption>
         ))}

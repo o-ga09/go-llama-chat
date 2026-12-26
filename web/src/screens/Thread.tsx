@@ -15,6 +15,7 @@ import {
   ThreadRoot,
   ThreadViewport,
 } from "../components/ui/thread";
+import { useClaudeOnly } from "../hooks/useSessions";
 import { Composer } from "./Composer";
 import { AssistantMessage, UserMessage } from "./Message";
 
@@ -24,12 +25,15 @@ type Props = {
 };
 
 export function NewThread({ notice }: Props) {
+  const claudeOnly = useClaudeOnly();
   return (
     <ThreadRoot>
       <Welcome>
         <WelcomeHeading>
           <WelcomeTitle>go-llama-chat</WelcomeTitle>
-          <WelcomeLead>ローカルで動くモデルと会話する</WelcomeLead>
+          <WelcomeLead>
+            {claudeOnly ? "Claudeと会話する" : "ローカルで動くモデルと会話する"}
+          </WelcomeLead>
         </WelcomeHeading>
         <WelcomeComposer>
           {notice}
