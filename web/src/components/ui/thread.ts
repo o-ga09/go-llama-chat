@@ -22,18 +22,27 @@ export const ScrollToBottomButton = styled(
   "absolute -top-12 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-canvas px-4 py-2 font-medium shadow-md hover:bg-sidebar disabled:invisible",
 );
 
-export const UserMessageRoot = styled(MessagePrimitive.Root, "flex justify-end");
+export const UserMessageRoot = styled(MessagePrimitive.Root, "flex justify-end gap-3");
 
 export const UserBubble = styled(
   "div",
   "max-w-[80%] rounded-2xl bg-bubble px-4 py-3 leading-6 wrap-anywhere whitespace-pre-wrap",
 );
 
-export const AssistantMessageRoot = styled(MessagePrimitive.Root, "space-y-2");
+export const AssistantMessageRoot = styled(MessagePrimitive.Root, "flex gap-3");
+
+export const AssistantBody = styled("div", "min-w-0 flex-1 space-y-2 pt-0.5");
+
+const avatar = "inline-flex size-8 shrink-0 items-center justify-center rounded-full";
+
+export const AgentAvatar = styled("span", `${avatar} bg-accent-soft text-accent`);
+
+/** 吹き出しの1行目と高さの中心を揃える。 */
+export const UserAvatar = styled("span", `${avatar} mt-2 bg-bubble text-muted`);
 
 export const MarkdownText = styled(MarkdownTextPrimitive, "markdown");
 
-export const Pending = styled("p", "animate-pulse text-muted motion-reduce:animate-none");
+export const Pending = styled("p", "animate-pulse leading-7 text-muted motion-reduce:animate-none");
 
 export const MessageActions = styled(ActionBarPrimitive.Root, "flex");
 
