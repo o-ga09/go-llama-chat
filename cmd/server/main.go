@@ -34,13 +34,33 @@ func main() {
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
 	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
+	prepareClaude := flag.Bool("prepare-claude", false,
+		"download what delegating to Claude needs, then exit (for building container images)")
 	llmConfig := config.BindLLM(flag.CommandLine)
 	flag.Parse()
+	if *prepareClaude {
+		if err := prepare(); err != nil {
+			slog.Error("prepare claude", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := run(*addr, *vault, *googleClientID, llmConfig); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func prepare() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	cfg, err := claude.DefaultConfig("")
+	if err != nil {
+		return err
+	}
+	slog.Info("downloading", "to", cfg.CacheDir, "installed_claude", cfg.HostClaude)
+	return claude.PrepareEnvironment(ctx, cfg)
 }
 
 func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err error) {

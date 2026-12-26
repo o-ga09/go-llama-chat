@@ -49,8 +49,10 @@ const (
 // EnvironmentStatus は画面に見せる環境の状況。
 type EnvironmentStatus struct {
 	State EnvironmentState `json:"state"`
-	// Version はClaude Codeの版。
+	// Version は、ダウンロードしたClaude Codeの版。
 	Version string `json:"version,omitempty"`
+	// HostClaude は、すでに入っているClaude Codeを使うこと。ダウンロードするのはLinuxだけになる。
+	HostClaude bool `json:"hostClaude,omitempty"`
 	// LoadedBytes と TotalBytes は、Claude Codeのダウンロードの進み具合。
 	LoadedBytes int64 `json:"loadedBytes,omitempty"`
 	TotalBytes  int64 `json:"totalBytes,omitempty"`
@@ -59,14 +61,16 @@ type EnvironmentStatus struct {
 }
 
 type manifest struct {
+	// ClaudeVersion は、すでに入っているClaude Codeを使うなら空。
 	ClaudeVersion string `json:"claudeVersion"`
 	Image         string `json:"image"`
 }
 
 // environment はClaude CodeとLinuxのダウンロードと、VMが使うファイルを受け持つ。
 type environment struct {
-	dir      string
-	registry string
+	dir        string
+	hostClaude string
+	registry   string
 	// convert はイメージを取得し、go-linuxが直接読める1つのファイルにして書き出す。
 	convert func(ctx context.Context, w io.Writer) error
 
@@ -74,17 +78,17 @@ type environment struct {
 	ctx    context.Context
 	wg     sync.WaitGroup
 
-	mu        sync.Mutex
-	current   EnvironmentStatus
-	image     linux.Image
-	claudeDir string
-	closers   []io.Closer // 更新前のイメージは作業中のVMが使っているため、最後にまとめて閉じる
+	mu         sync.Mutex
+	current    EnvironmentStatus
+	image      linux.Image
+	claudePath string
+	closers    []io.Closer // 更新前のイメージは作業中のVMが使っているため、最後にまとめて閉じる
 }
 
-func newEnvironment(dir string) *environment {
+func newEnvironment(dir, hostClaude string) *environment {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &environment{
-		dir: dir, registry: defaultRegistry, ctx: ctx, cancel: cancel,
+		dir: dir, hostClaude: hostClaude, registry: defaultRegistry, ctx: ctx, cancel: cancel,
 		current: EnvironmentStatus{State: EnvironmentEmpty},
 	}
 	e.convert = e.pullImage
@@ -110,17 +114,19 @@ func (e *environment) close() error {
 func (e *environment) status() EnvironmentStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.current
+	status := e.current
+	status.HostClaude = e.hostClaude != ""
+	return status
 }
 
-// files はVMに渡すイメージと、Claude Codeの置き場所を返す。
+// files はVMに渡すイメージと、Claude Codeの実行ファイルを返す。
 func (e *environment) files() (linux.Image, string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.claudeDir == "" {
+	if e.claudePath == "" {
 		return nil, "", ErrNotReady
 	}
-	return e.image, e.claudeDir, nil
+	return e.image, e.claudePath, nil
 }
 
 // load は前回までに準備した環境を開く。
@@ -133,13 +139,19 @@ func (e *environment) load() error {
 	if err := json.Unmarshal(data, &m); err != nil {
 		return fmt.Errorf("decode %s: %w", manifestName, err)
 	}
-	if !versionPattern.MatchString(m.ClaudeVersion) || m.Image != baseImage {
+	if m.Image != baseImage {
 		return errors.New("environment is outdated")
 	}
-	claudeDir := e.claudeDirOf(m.ClaudeVersion)
-	// ダウンロードしたファイルには実行権限がなく、そのままではVMの中で起動できない。
-	if err := os.Chmod(filepath.Join(claudeDir, "claude"), 0o700); err != nil {
-		return err
+	claudePath := e.hostClaude
+	if claudePath == "" {
+		if !versionPattern.MatchString(m.ClaudeVersion) {
+			return errors.New("claude code has not been downloaded")
+		}
+		claudePath = e.claudePathOf(m.ClaudeVersion)
+		// ダウンロードしたファイルには実行権限がなく、そのままではVMの中で起動できない。
+		if err := os.Chmod(claudePath, 0o700); err != nil {
+			return err
+		}
 	}
 	f, err := os.Open(filepath.Join(e.dir, imageName))
 	if err != nil {
@@ -152,14 +164,14 @@ func (e *environment) load() error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.image, e.claudeDir = image, claudeDir
+	e.image, e.claudePath = image, claudePath
 	e.closers = append(e.closers, image, f)
 	e.current = EnvironmentStatus{State: EnvironmentReady, Version: m.ClaudeVersion}
 	return nil
 }
 
-func (e *environment) claudeDirOf(version string) string {
-	return filepath.Join(e.dir, "claude-code", version)
+func (e *environment) claudePathOf(version string) string {
+	return filepath.Join(e.dir, "claude-code", version, "claude")
 }
 
 // prepare は最新のClaude CodeとLinuxのダウンロードを裏で始める。進行中なら何もしない。
@@ -208,9 +220,12 @@ func (e *environment) download(ctx context.Context) error {
 		}
 		image <- errors.Join(err, r.Close())
 	}()
-	version, err := e.downloadClaude(ctx)
-	if err != nil {
-		cancel()
+	var version string
+	var err error
+	if e.hostClaude == "" {
+		if version, err = e.downloadClaude(ctx); err != nil {
+			cancel()
+		}
 	}
 	if err := errors.Join(err, <-image); err != nil {
 		return err
@@ -264,12 +279,11 @@ func (e *environment) downloadClaude(ctx context.Context) (string, error) {
 	if !versionPattern.MatchString(latest.Version) {
 		return "", fmt.Errorf("unexpected version %q", latest.Version)
 	}
-	dir := e.claudeDirOf(latest.Version)
-	target := filepath.Join(dir, "claude")
+	target := e.claudePathOf(latest.Version)
 	if _, err := os.Stat(target); err == nil {
 		return latest.Version, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", err
 	}
 	return latest.Version, e.fetchBinary(ctx, latest.Dist.Tarball, latest.Dist.Integrity, target)

@@ -83,7 +83,7 @@ func (c *Client) exec(ctx context.Context, args ...string) (linux.Result, error)
 	if err != nil {
 		return linux.Result{}, err
 	}
-	res, err := vm.Exec(ctx, guestClaudeDir+"/claude", args...)
+	res, err := vm.Exec(ctx, vm.claude, args...)
 	return res, errors.Join(err, vm.Close())
 }
 
@@ -127,7 +127,7 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		cancel()
 		return "", err
 	}
-	cmd := vm.Command(guestClaudeDir+"/claude", "auth", "login", "--"+string(method))
+	cmd := vm.Command(vm.claude, "auth", "login", "--"+string(method))
 	cmd.Env = []string{"BROWSER=" + openURLProgram}
 	// 入力が終わると、コードの貼り付けをあきらめて終了する。使わないが、開いたままにする。
 	stdin, err := cmd.StdinPipe()

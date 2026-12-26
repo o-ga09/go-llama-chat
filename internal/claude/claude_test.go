@@ -35,7 +35,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700))
-	c.env.claudeDir = bin
+	c.env.claudePath = filepath.Join(bin, "claude")
 	c.env.current = EnvironmentStatus{State: EnvironmentReady, Version: "1.0.0"}
 	return c
 }

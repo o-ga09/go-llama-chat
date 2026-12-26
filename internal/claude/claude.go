@@ -28,6 +28,8 @@ type Config struct {
 	ConfigDir string
 	// CacheDir にはダウンロードしたClaude CodeとLinuxを置く。
 	CacheDir string
+	// HostClaude は、すでに入っていてVMの中でも動くClaude Code。空なら、専用のものをダウンロードする。
+	HostClaude string
 	// UserSettings は、利用者が普段使っているClaude Codeの設定ファイル。確認の仕方の初期値に使う。
 	UserSettings string
 }
@@ -50,6 +52,7 @@ func DefaultConfig(vault string) (Config, error) {
 		Vault:        vault,
 		ConfigDir:    filepath.Join(config, "go-llama-chat", "claude"),
 		CacheDir:     filepath.Join(cache, "go-llama-chat"),
+		HostClaude:   findHostClaude(),
 		UserSettings: filepath.Join(home, ".claude", "settings.json"),
 	}, nil
 }
@@ -83,11 +86,22 @@ func New(cfg Config) (*Client, error) {
 		Settings:   newSettingsStore(cfg.Vault, cfg.UserSettings),
 		Log:        newLog(cfg.Vault),
 		Workspaces: workspaces,
-		env:        newEnvironment(cfg.CacheDir),
+		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude),
 		configDir:  cfg.ConfigDir,
 		dial:       publicDialer.DialContext,
 		running:    map[string]bool{},
 	}, nil
+}
+
+// PrepareEnvironment は、作業に必要なものをダウンロードし終えるまで待つ。
+// コンテナイメージに含めておけば、起動した後のダウンロードが要らなくなる。
+func PrepareEnvironment(ctx context.Context, cfg Config) error {
+	e := newEnvironment(cfg.CacheDir, cfg.HostClaude)
+	err := e.download(ctx)
+	if err == nil {
+		err = e.load()
+	}
+	return errors.Join(err, e.close())
 }
 
 // Close はログインを打ち切り、保存していない作業ファイルを消す。

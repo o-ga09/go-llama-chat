@@ -79,14 +79,18 @@ const megabytes = (bytes = 0) => Math.round(bytes / 1024 / 1024);
 type EnvironmentRowProps = { environment: Claude["environment"]; onPrepare: () => void };
 
 function EnvironmentRow({ environment, onPrepare }: EnvironmentRowProps) {
-  const { state, version, loadedBytes = 0, totalBytes = 0, failed } = environment;
+  const { state, version, hostClaude, loadedBytes = 0, totalBytes = 0, failed } = environment;
   const downloading = totalBytes > 0 && loadedBytes < totalBytes;
   const note = {
-    empty: "LinuxとClaude Codeを入れます。約200MBです。",
+    empty: hostClaude
+      ? "Linuxを入れます。約50MBです。Claude Codeは、入っているものを使います。"
+      : "LinuxとClaude Codeを入れます。約200MBです。",
     preparing: downloading
       ? `${megabytes(loadedBytes)} / ${megabytes(totalBytes)}MB`
       : "準備しています…",
-    ready: `準備できています。Claude Code ${version}`,
+    ready: hostClaude
+      ? "準備できています。入っているClaude Codeを使います。"
+      : `準備できています。Claude Code ${version}`,
   }[state];
   return (
     <SettingRow>
@@ -106,7 +110,9 @@ function EnvironmentRow({ environment, onPrepare }: EnvironmentRowProps) {
           {...(downloading && { max: totalBytes, value: loadedBytes })}
         />
       )}
-      {state === "ready" && <SecondaryButton onClick={onPrepare}>更新を確認</SecondaryButton>}
+      {state === "ready" && !hostClaude && (
+        <SecondaryButton onClick={onPrepare}>更新を確認</SecondaryButton>
+      )}
     </SettingRow>
   );
 }

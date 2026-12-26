@@ -85,6 +85,7 @@ system_prompt: |
 サイドバー下部のユーザーを押し、「設定」の「Claudeへの委任」で次の2つをします。
 
 1. 「ダウンロード」を押す。Claude CodeとLinuxを取得します（通信は約200MB、保存には約500MB使います）
+   Linuxで動かしていて `claude` がすでに入っていれば、それを使い、Linuxだけを取得します（通信は約50MB）。Macの `claude` はVMの中で動かないため、専用のものを取得します
 2. 「Claudeにログイン」を押す。Claude Codeの `/login` と同じ画面がブラウザで開きます。普段の `claude` コマンドのログインとは別に扱います
 
 ### いつ任せるか
@@ -122,6 +123,19 @@ Claude Codeは、[goccy/go-linux](https://github.com/goccy/go-linux)がアプリ
 | `~/Library/Application Support/go-llama-chat/claude/` | Claude Codeのログイン情報と履歴 |
 | `~/Library/Caches/go-llama-chat/` | ダウンロードしたClaude CodeとLinux |
 | Vaultの `.go-llama-chat/claude.json` | 委任の設定 |
+
+### コンテナイメージに含める
+
+ビルド時に `claude` を入れて `-prepare-claude` を実行しておくと、起動した後のダウンロードが要りません。実行するときと同じユーザーで行ってください。
+
+```dockerfile
+RUN npm install -g @anthropic-ai/claude-code
+RUN server -prepare-claude
+```
+
+使えるのは、arm64のglibc版の `claude` だけです。Alpineやx86のイメージに入れたものはVMの中で動かないため、代わりに専用のものを `-prepare-claude` が取得します。
+
+今のログインは、ブラウザがサーバーと同じマシンで動いていることを前提にしています。離れたサーバーやコンテナではログインできません。
 
 ### バイナリの配布
 

@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sync"
@@ -24,6 +26,7 @@ const (
 // machine は、Claude Codeを動かすLinux。
 type machine struct {
 	*linux.Machine
+	claude  string // VMの中でのClaude Codeのパス
 	closers []io.Closer
 	once    sync.Once
 	err     error
@@ -31,11 +34,11 @@ type machine struct {
 
 // startMachine はVMを起動する。workDir が空なら作業場所を渡さない。
 func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program) (_ *machine, err error) {
-	image, claudeDir, err := c.env.files()
+	image, claudePath, err := c.env.files()
 	if err != nil {
 		return nil, err
 	}
-	m := &machine{}
+	m := &machine{claude: path.Join(guestClaudeDir, filepath.Base(claudePath))}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, m.Close())
@@ -49,7 +52,7 @@ func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program
 		m.closers = append(m.closers, dir)
 		return linux.Mount{Path: guest, FS: dir, ReadOnly: readOnly}, nil
 	}
-	claudeMount, err := mount(guestClaudeDir, claudeDir, true)
+	claudeMount, err := mount(guestClaudeDir, filepath.Dir(claudePath), true)
 	if err != nil {
 		return nil, err
 	}

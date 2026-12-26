@@ -18,7 +18,10 @@ export type HostGroup = { id: string; label: string; hosts: string[] };
 export type Claude = {
   environment: {
     state: "empty" | "preparing" | "ready";
+    /** ダウンロードしたClaude Codeの版。 */
     version?: string;
+    /** すでに入っているClaude Codeを使う。ダウンロードするのはLinuxだけになる。 */
+    hostClaude?: boolean;
     loadedBytes?: number;
     totalBytes?: number;
     failed?: boolean;

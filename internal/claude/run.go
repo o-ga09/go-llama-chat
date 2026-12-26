@@ -129,7 +129,7 @@ func (c *Client) runClaude(ctx context.Context, vm *machine, task Task, emit fun
 	if task.Resume != "" {
 		args = append(args, "--resume", task.Resume)
 	}
-	cmd := vm.Command(guestClaudeDir+"/claude", args...)
+	cmd := vm.Command(vm.claude, args...)
 	cmd.Stdin = strings.NewReader(task.Prompt)
 	stderr := &tail{limit: maxStderrBytes}
 	cmd.Stderr = stderr

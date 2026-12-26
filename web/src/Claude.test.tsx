@@ -285,6 +285,22 @@ describe("Claudeの設定", () => {
     expect(await screen.findByText("user@example.com、max", {}, { timeout: 3000 })).toBeVisible();
   });
 
+  it("Claude Codeが入っていれば、Linuxだけをダウンロードする", async () => {
+    const claude = emptyClaude();
+    claude.environment.hostClaude = true;
+    await renderApp({ claude });
+    await openSettings();
+    expect(await screen.findByText(/Linuxを入れます。約50MBです。/)).toBeVisible();
+
+    claude.environment = { state: "ready", hostClaude: true };
+    await userEvent.click(screen.getByRole("radio", { name: "Auto" }));
+
+    expect(
+      await screen.findByText("準備できています。入っているClaude Codeを使います。"),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "更新を確認" })).not.toBeInTheDocument();
+  });
+
   it("確認の仕方を変え、許可した接続先を取り消せる", async () => {
     const claude = readyClaude();
     claude.settings.allowedHosts = ["pypi"];
