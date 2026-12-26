@@ -1,0 +1,161 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/o-ga09/go-llama-chat/internal/session"
+)
+
+// chatRequest はVercel AI SDKの既定のリクエスト形式。
+// 履歴の正本はサーバー側にあるため、messagesは末尾のユーザー発言だけを使う。
+type chatRequest struct {
+	ID       string `json:"id"`
+	Messages []struct {
+		Role  session.Role `json:"role"`
+		Parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"parts"`
+	} `json:"messages"`
+}
+
+func (r chatRequest) prompt() (string, bool) {
+	if len(r.Messages) == 0 {
+		return "", false
+	}
+	last := r.Messages[len(r.Messages)-1]
+	var text strings.Builder
+	for _, part := range last.Parts {
+		if part.Type == "text" {
+			text.WriteString(part.Text)
+		}
+	}
+	return text.String(), last.Role == session.RoleUser && strings.TrimSpace(text.String()) != ""
+}
+
+// chat はユーザー発言を保存し、応答をAI SDKのUI Message Stream形式で逐次返す。
+func (s *server) chat(w http.ResponseWriter, r *http.Request) {
+	var req chatRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	prompt, ok := req.prompt()
+	if !ok {
+		writeError(w, http.StatusBadRequest, "the last message must be a non-empty user message")
+		return
+	}
+	conversation, err := s.repo.Update(r.Context(), req.ID, func(s *session.Session) {
+		s.Append(session.RoleUser, prompt, time.Now())
+	})
+	if err != nil {
+		writeRepositoryError(w, err)
+		return
+	}
+
+	stream := newUIMessageStream(w)
+	stream.start()
+	reply, genErr := s.generate(r.Context(), conversation.Messages, stream)
+	if genErr != nil && r.Context().Err() == nil {
+		slog.Error("generate reply", "session", req.ID, "error", genErr)
+	}
+
+	// 停止操作で接続が切れても、そこまでの応答は履歴に残す。
+	saveErr := s.saveReply(context.WithoutCancel(r.Context()), req.ID, reply)
+	if saveErr != nil {
+		slog.Error("save reply", "session", req.ID, "error", saveErr)
+	}
+
+	switch {
+	case genErr != nil:
+		stream.fail("応答の生成に失敗しました")
+	case saveErr != nil:
+		stream.fail("応答の保存に失敗しました")
+	default:
+		stream.finish()
+	}
+}
+
+func (s *server) generate(ctx context.Context, messages []session.Message, stream *uiMessageStream) (string, error) {
+	var reply strings.Builder
+	for token, err := range s.gen.Generate(ctx, messages) {
+		if err != nil {
+			return reply.String(), err
+		}
+		reply.WriteString(token)
+		stream.delta(token)
+	}
+	return reply.String(), nil
+}
+
+func (s *server) saveReply(ctx context.Context, id, reply string) error {
+	if reply == "" {
+		return nil
+	}
+	_, err := s.repo.Update(ctx, id, func(s *session.Session) {
+		s.Append(session.RoleAssistant, reply, time.Now())
+	})
+	return err
+}
+
+// uiMessageStream はAI SDKのUI Message Stream Protocol（SSE）を書き出す。
+// https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol#ui-message-stream-protocol
+//
+// 書き込みエラーは接続断を意味し、その場合はリクエストのctxがキャンセルされるため、ここでは扱わない。
+type uiMessageStream struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+// 応答は常にテキスト1パートなので、パートIDは固定でよい。
+const textPartID = "text"
+
+type streamPart struct {
+	Type      string `json:"type"`
+	ID        string `json:"id,omitempty"`
+	Delta     string `json:"delta,omitempty"`
+	ErrorText string `json:"errorText,omitempty"`
+}
+
+func newUIMessageStream(w http.ResponseWriter) *uiMessageStream {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Vercel-Ai-Ui-Message-Stream", "v1")
+	return &uiMessageStream{w: w, rc: http.NewResponseController(w)}
+}
+
+func (s *uiMessageStream) start() {
+	s.part(streamPart{Type: "start"})
+	s.part(streamPart{Type: "text-start", ID: textPartID})
+}
+
+func (s *uiMessageStream) delta(text string) {
+	s.part(streamPart{Type: "text-delta", ID: textPartID, Delta: text})
+}
+
+func (s *uiMessageStream) finish() {
+	s.part(streamPart{Type: "text-end", ID: textPartID})
+	s.part(streamPart{Type: "finish"})
+	s.data("[DONE]")
+}
+
+func (s *uiMessageStream) fail(message string) {
+	s.part(streamPart{Type: "error", ErrorText: message})
+	s.data("[DONE]")
+}
+
+func (s *uiMessageStream) part(p streamPart) {
+	b, _ := json.Marshal(p) // 文字列だけの構造体なので失敗しない
+	s.data(string(b))
+}
+
+func (s *uiMessageStream) data(payload string) {
+	_, _ = fmt.Fprintf(s.w, "data: %s\n\n", payload)
+	_ = s.rc.Flush()
+}
