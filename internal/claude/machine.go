@@ -100,7 +100,7 @@ func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 		return nil, err
 	}
 	// 依存パッケージのキャッシュ。会話をまたいで使い、同じものを何度もダウンロードしないようにする。
-	cacheDir := filepath.Join(c.env.dir, "guest-cache")
+	cacheDir := c.guestCacheDir()
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, err
 	}

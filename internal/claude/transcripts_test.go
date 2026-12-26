@@ -22,7 +22,7 @@ printf '書きかけ' >> "$file"
 echo "{\"type\":\"result\",\"result\":\"$kept\"}"
 `
 
-func asJob(c *Client) { c.transcripts = &transcripts{data: c.Workspaces.data, configDir: c.configDir} }
+func asJob(c *Client) { c.handOver(c.Workspaces.data) }
 
 func TestJobClient_CarriesConversationToNextJob(t *testing.T) {
 	c := newTestClient(t, transcriptScript)
@@ -65,6 +65,7 @@ func TestLocalClient_KeepsConversationOnDisk(t *testing.T) {
 func TestWorkspaceNote_TellsWhatIsLeft(t *testing.T) {
 	c := &Client{}
 	assert.Contains(t, c.workspaceNote(false, true), "リポジトリの変更は残っています")
-	c.transcripts = &transcripts{}
-	assert.Contains(t, c.workspaceNote(false, true), "作り直しました", "次のジョブには、リポジトリの変更が残っていない")
+	assert.Contains(t, c.workspaceNote(false, false), "作り直しました")
+	c.kept = &keptRepositories{}
+	assert.Contains(t, c.workspaceNote(false, true), "node_modules")
 }

@@ -509,4 +509,7 @@ func TestJob_StoresFiles(t *testing.T) {
 	saved, err := c.client.Workspaces.Save(t.Context(), id, "題名", file)
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/題名/out/report.md", saved)
+
+	require.NoError(t, c.bucket.Remove(t.Context(), file.StoredPath))
+	assert.True(t, c.last(id).Delegation.Files[0].Expired, "古くなって消したファイルは、消えたと伝えること")
 }

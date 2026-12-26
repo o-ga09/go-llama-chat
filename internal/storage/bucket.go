@@ -158,15 +158,58 @@ func (b *Bucket) Create(ctx context.Context, name string, r io.Reader) error {
 	if err = wrap("create", name, err); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	return wrap("create", name, upload(ctx, b.object(name).If(storage.Conditions{DoesNotExist: true}), r))
+}
+
+func upload(ctx context.Context, object *storage.ObjectHandle, r io.Reader) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := b.object(name).If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
+	w := object.NewWriter(ctx)
 	if _, err := io.Copy(w, r); err != nil {
 		cancel() // Closeの前に取り消さないと、途中までの内容が保存される
 		_ = w.Close()
-		return wrap("create", name, err)
+		return err
 	}
-	return wrap("create", name, w.Close())
+	return w.Close()
+}
+
+func (b *Bucket) Replace(ctx context.Context, name string, r io.Reader) error {
+	// 同じ内容を書き直すだけなので、条件を付けなくてもやり直してよい。
+	return wrap("replace", name, upload(ctx, b.object(name).Retryer(storage.WithPolicy(storage.RetryAlways)), r))
+}
+
+func (b *Bucket) Remove(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	err := b.object(name).Retryer(storage.WithPolicy(storage.RetryAlways)).Delete(ctx)
+	if err = wrap("remove", name, err); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (b *Bucket) Walk(ctx context.Context, folder string) ([]Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	query := &storage.Query{Prefix: path.Join(b.prefix, folder) + "/"}
+	if err := query.SetAttrSelection([]string{"Name", "Updated"}); err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	for it := b.bucket.Objects(ctx, query); ; {
+		attrs, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return entries, nil
+		}
+		if err != nil {
+			return nil, wrap("list", folder, err)
+		}
+		name := attrs.Name
+		if b.prefix != "" {
+			name = strings.TrimPrefix(name, b.prefix+"/")
+		}
+		entries = append(entries, Entry{Name: name, UpdatedAt: attrs.Updated})
+	}
 }
 
 // Object は List の結果。

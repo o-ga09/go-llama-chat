@@ -69,10 +69,10 @@ func inGuest(t *testing.T, s shared, script string, args ...string) string {
 // openTree は、会話を始めるときの受け渡しを行い、作業フォルダーのパスを返す。
 func openTree(t *testing.T, c *Client, r session.CodeRepository, tree string) (s shared, dir string) {
 	t.Helper()
-	source, mirror, err := c.repositorySource(t.Context(), r)
+	source, mirror, err := c.repositorySource(t.Context(), r, nil)
 	require.NoError(t, err)
 	s = c.repos.open(r)
-	state, err := s.prepare(t.Context(), source, mirror, tree)
+	state, err := s.prepare(t.Context(), source, mirror, tree, nil)
 	require.NoError(t, err)
 	inGuest(t, s, attachScript, s.tree(tree), tree)
 	require.NoError(t, s.saveState(state))
@@ -247,7 +247,7 @@ func TestRepository_GitHubMirrorAndStore(t *testing.T) {
 	require.NoError(t, err)
 
 	// 変わっていなければ、保存し直さない。
-	_, err = c.mirror(t.Context(), "me/app")
+	_, err = c.mirror(t.Context(), "me/app", nil)
 	require.NoError(t, err)
 	again, err := os.Stat(bundle)
 	require.NoError(t, err)
@@ -256,7 +256,7 @@ func TestRepository_GitHubMirrorAndStore(t *testing.T) {
 	// ディスクが残らない環境で起動し直しても、保存した分は取得し直さず、差分だけを取りに行く。
 	second := commit(t, remote, "b.txt", "2")
 	fresh := open()
-	path, err := fresh.mirror(t.Context(), "me/app")
+	path, err := fresh.mirror(t.Context(), "me/app", nil)
 	require.NoError(t, err)
 	assert.Equal(t, second, git(t, path, "rev-parse", "main"))
 	heads := git(t, path, "bundle", "list-heads", bundle)
@@ -264,7 +264,7 @@ func TestRepository_GitHubMirrorAndStore(t *testing.T) {
 
 	require.NoError(t, os.Rename(remote, remote+"-gone"))
 	last := open()
-	_, err = last.mirror(t.Context(), "me/app")
+	_, err = last.mirror(t.Context(), "me/app", nil)
 	require.Error(t, err, "取得できなければ、古いまま進めないこと")
 	assert.DirExists(t, filepath.Join(last.env.dir, "repos", "me", "app.git"), "保存したファイルから復元していること")
 }

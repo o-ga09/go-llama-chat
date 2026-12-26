@@ -83,6 +83,9 @@ func (r Runner) Run(ctx context.Context, turn Turn, host Host) {
 		err = claude.ErrNotReady
 	}
 	if err == nil {
+		err = r.Workspaces.Restore(ctx, turn.SessionID) // 残っているファイルによって、依頼に添えるものが変わる
+	}
+	if err == nil {
 		task := r.task(ctx, conversation, conversation.Messages[:i], &run.message, turn.Consent)
 		task.Settings, task.Ask = status.Settings, run.ask
 		run.publish()

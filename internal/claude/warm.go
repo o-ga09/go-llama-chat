@@ -45,6 +45,10 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 	c.warm = w
 	go func() {
 		defer close(w.done)
+		if err := c.Workspaces.Restore(context.Background(), key); err != nil {
+			slog.Warn("warm up", "error", err)
+			return
+		}
 		dir, _, err := c.Workspaces.prepare(key, nil)
 		if err != nil {
 			slog.Warn("warm up", "error", err)
@@ -57,7 +61,7 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 		if tree == "" {
 			tree = session.NewDelegationID() // 会話が決まっていないので、仮の名前にする
 		}
-		l, err := c.start(context.Background(), dir, tree, repository, status.Settings)
+		l, err := c.start(context.Background(), sessionID, dir, tree, repository, status.Settings)
 		if err != nil {
 			slog.Warn("warm up", "error", err)
 			return

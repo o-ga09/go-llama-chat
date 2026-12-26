@@ -87,17 +87,25 @@ func (c *Client) acquire(sessionID string) (*live, error) {
 
 // start は作業環境を起動する。会話に割り当てるには assign を呼ぶ。
 // repositoryがあれば、会話をまたいで使う複製から、treeKeyの作業フォルダーを用意する。
-func (c *Client) start(ctx context.Context, workDir, treeKey string, repository *session.CodeRepository, settings Settings) (*live, error) {
+// 前のジョブが保存した、sessionIDの会話の変更があれば、元に戻す。
+func (c *Client) start(ctx context.Context, sessionID, workDir, treeKey string, repository *session.CodeRepository, settings Settings) (*live, error) {
 	if repository == nil {
 		return c.launch(guest{workDir: workDir}, settings)
 	}
-	source, mirror, err := c.repositorySource(ctx, *repository)
-	if err != nil {
+	if err := c.ValidateRepository(*repository); err != nil {
 		return nil, err
 	}
 	repo := c.repos.open(*repository)
 	defer c.repos.acquire(repo)()
-	state, err := repo.prepare(ctx, source, mirror, treeKey)
+	kept, err := c.kept.open(ctx, repo, *repository)
+	if err != nil {
+		return nil, err
+	}
+	source, mirror, err := c.repositorySource(ctx, *repository, kept.pins())
+	if err != nil {
+		return nil, err
+	}
+	state, err := repo.prepare(ctx, source, mirror, treeKey, kept.pins())
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +115,11 @@ func (c *Client) start(ctx context.Context, workDir, treeKey string, repository 
 	}
 	l.tree = treeKey
 	state.Trees[treeKey] = treeState{UsedAt: time.Now(), Dirty: state.Trees[treeKey].Dirty}
-	if err := errors.Join(repo.attach(ctx, l.vm, treeKey), repo.saveState(state)); err != nil {
+	err = errors.Join(repo.attach(ctx, l.vm, treeKey), repo.saveState(state))
+	if err == nil {
+		err = kept.restore(ctx, l.vm.script, repo, sessionID, treeKey)
+	}
+	if err != nil {
 		l.close()
 		return nil, err
 	}
@@ -115,6 +127,9 @@ func (c *Client) start(ctx context.Context, workDir, treeKey string, repository 
 }
 
 func (c *Client) launch(guest guest, settings Settings) (*live, error) {
+	if err := c.cache.wait(context.Background()); err != nil {
+		return nil, err
+	}
 	c.syncUserSettings()
 	ctx, cancel := context.WithCancel(context.Background())
 	g := newGate(ctx, settings)
@@ -365,11 +380,12 @@ func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply
 
 // workspaceNote は、前の作業の続きを頼むときに、環境の何が残っているかを伝える。
 func (c *Client) workspaceNote(hasFiles, repository bool) string {
-	// 前のジョブのディスクは消えているので、リポジトリの変更も残っていない。
-	if repository && !hasFiles && c.transcripts == nil {
+	switch {
+	case repository && c.kept != nil:
+		return "（環境を起動し直しました。リポジトリの変更と /work のファイルは残っていますが、.gitignore の対象のファイル、node_modules、追加で入れたソフトは消えています）\n\n"
+	case repository && !hasFiles:
 		return "（環境を起動し直しました。リポジトリの変更は残っていますが、/work に置いたファイルと、追加で入れたソフトは消えています）\n\n"
-	}
-	if hasFiles {
+	case hasFiles:
 		return "（環境を起動し直しました。作業フォルダーのファイルは残っていますが、追加で入れたソフトは消えています）\n\n"
 	}
 	return "（環境を作り直しました。前に作ったファイルと、追加で入れたソフトは消えています）\n\n"

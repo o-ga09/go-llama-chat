@@ -6,7 +6,14 @@ package storage
 import (
 	"context"
 	"io"
+	"time"
 )
+
+// Entry は Walk の結果。
+type Entry struct {
+	Name      string
+	UpdatedAt time.Time
+}
 
 // Store はデータの保存先。
 type Store interface {
@@ -21,4 +28,10 @@ type Store interface {
 	Append(ctx context.Context, name string, data []byte) error
 	// Create はrを最後まで読んで保存する。すでにあれば、上書きせずに fs.ErrExist を返す。失敗したら何も残さない。
 	Create(ctx context.Context, name string, r io.Reader) error
+	// Replace はrを最後まで読んで保存する。すでにあれば置き換える。失敗したら、前のものを残す。
+	Replace(ctx context.Context, name string, r io.Reader) error
+	// Remove は消す。なければ何もしない。
+	Remove(ctx context.Context, name string) error
+	// Walk は、フォルダーの中にあるものを、下の階層も含めて名前順に返す。フォルダーがなければ空を返す。
+	Walk(ctx context.Context, folder string) ([]Entry, error)
 }
