@@ -2,16 +2,15 @@
 
 ローカルのLLMと会話するアプリケーション。
 
-> [!NOTE]
-> LLM実行コア（[#1](https://github.com/o-ga09/go-llama-chat/issues/1)）は未実装です。現在は、入力をそのまま引用して返す開発用スタブが応答します。
+[goccy/go-llama](https://github.com/goccy/go-llama)（llama.cppをGoに変換したもの）で、モデルをプロセス内で実行します。cgoや外部のサーバーは使いません。
 
 ## 起動
 
-Go 1.27以上とNode.js、pnpmが必要です。
+Go 1.27以上とNode.js、pnpm、GGUF形式のモデルが必要です。モデルは自動でダウンロードしないため、使いたいものを用意してください。
 
 ```sh
 (cd web && pnpm install && pnpm build)
-go run ./cmd/server -vault ~/path/to/vault
+go run ./cmd/server -vault ~/path/to/vault -model ~/path/to/model.gguf
 ```
 
 http://127.0.0.1:8080 を開きます。
@@ -21,6 +20,41 @@ http://127.0.0.1:8080 を開きます。
 | `-vault` | `GO_LLAMA_CHAT_VAULT` | なし（必須） | 会話履歴を保存するVaultのルート |
 | `-addr` | なし | `127.0.0.1:8080` | 待ち受けアドレス。認証がないため、外部には公開しないでください |
 | `-google-client-id` | `GO_LLAMA_CHAT_GOOGLE_CLIENT_ID` | なし | Googleアカウントの名前とアイコンを使う場合だけ設定します |
+
+## モデルと生成の設定
+
+設定ファイル、環境変数、フラグのどれでも指定できます。同じ項目を複数の方法で指定した場合は、フラグ、環境変数、設定ファイル、既定値の順に優先します。
+
+| 設定ファイル | フラグ | 既定値 | 説明 |
+| --- | --- | --- | --- |
+| `model` | `-model` | なし（必須） | GGUFファイルのパス |
+| `context_size` | `-context-size` | `4096` | 履歴と応答を合わせたトークン数の上限。モデルの学習時の長さを超える分は切り詰めます |
+| `max_tokens` | `-max-tokens` | `0` | 1回の応答の最大トークン数。`0` ならコンテキストが埋まるまで続けます |
+| `threads` | `-threads` | `0` | 推論に使うスレッド数。`0` なら論理CPU数の半分です |
+| `temperature` | `-temperature` | `0.8` | `0` なら常に最も確率の高いトークンを選びます |
+| `top_k` | `-top-k` | `40` | `0` なら使いません |
+| `top_p` | `-top-p` | `0.95` | `0` なら使いません |
+| `min_p` | `-min-p` | `0.05` | `0` なら使いません |
+| `repeat_penalty` | `-repeat-penalty` | `0` | 繰り返しを抑える強さ。`0` なら使いません |
+| `seed` | `-seed` | `0` | 乱数のシード。`0` なら応答のたびに変えます |
+| `system_prompt` | `-system-prompt` | なし | 会話の先頭に付ける指示 |
+| `chat_template` | `-chat-template` | なし | モデルに埋め込まれたチャットテンプレートの代わりに使う、llama.cppのテンプレート名またはテンプレート本体 |
+
+環境変数の名前は、フラグ名を大文字にして `GO_LLAMA_CHAT_` を付けたものです（例: `-context-size` は `GO_LLAMA_CHAT_CONTEXT_SIZE`）。
+
+設定ファイルはYAMLで書き、`-config` または `GO_LLAMA_CHAT_CONFIG` で指定します。
+
+```yaml
+model: ~/models/model.gguf
+context_size: 8192
+temperature: 0.7
+system_prompt: |
+  日本語で簡潔に答えてください。
+```
+
+- 会話がコンテキストに収まらなくなると、古い発言から順にモデルへ渡さなくなります。保存した履歴は消えません
+- 応答は1つずつ生成します。複数の会話で同時に送信すると、後の応答は前の応答が終わるまで待ちます
+- 起動時に `unsupported template` や `model has no chat template` と表示されるモデルでは、`chat_template` にモデルの形式に合うもの（`chatml` など）を指定してください
 
 ## 会話履歴
 
@@ -51,11 +85,11 @@ http://127.0.0.1:8080 を開きます。
 UIをバイナリに埋め込むため、`web/dist` がないと `cmd/server` はコンパイルできません。先に「起動」の手順でUIを一度ビルドしてください。
 
 ```sh
-go run ./cmd/server -vault ~/path/to/vault  # APIサーバー
-cd web && pnpm dev                          # http://localhost:5173 （/api は8080番へ中継）
+go run ./cmd/server -vault ~/path/to/vault -model ~/path/to/model.gguf  # APIサーバー
+cd web && pnpm dev                                                      # http://localhost:5173 （/api は8080番へ中継）
 ```
 
-画面だけを開発するときは、Goのサーバーなしで動かせます。サンプルの会話が入っており、変更は再読み込みで元に戻ります。
+画面だけを開発するときは、Goのサーバーもモデルもなしで動かせます。サンプルの会話が入っており、変更は再読み込みで元に戻ります。
 
 ```sh
 cd web && pnpm dev:mock
@@ -67,5 +101,7 @@ cd web && pnpm test && pnpm typecheck && pnpm lint && pnpm format:check
 ```
 
 画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（oxlintで検査しています）。
+
+`internal/llm` のテストは、決まった文字列だけを生成する極小のGGUFモデルをその場で作り、実際の推論エンジンで動かします。モデルの用意は不要です。
 
 Webのテストと `pnpm dev:mock` では、APIを[MSW](https://mswjs.io/)で再現します（`web/src/mocks`）。APIを変えたら、こちらも合わせてください。ハンドラーのないリクエストがあると、テストは失敗します。
