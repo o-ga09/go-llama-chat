@@ -145,6 +145,8 @@ export class FakeReply {
 
 type Options = {
   sessions?: Session[];
+  /** 手元のモデルの名前。空文字なら、すべての発言にClaudeが答える。 */
+  model?: string;
   /** 設定すると、画面にGoogle連携が現れる。 */
   googleClientId?: string;
   /** 発言を受け取るたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して応答を進める。 */
@@ -186,6 +188,7 @@ export class FakeApi {
   readonly delegations: DelegationLogEntry[];
   /** 先に起動するように頼まれた内容。 */
   readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
+  private readonly model: string;
   private readonly repositories: LocalRepository[];
   private readonly onChat: Options["onChat"];
   private readonly onDelegate: Options["onDelegate"];
@@ -203,6 +206,7 @@ export class FakeApi {
       delegations = [],
     } = options;
     this.sessions = sessions;
+    this.model = options.model ?? "mock-model";
     this.onChat = options.onChat;
     this.onDelegate = options.onDelegate;
     this.claude = claude;
@@ -221,7 +225,7 @@ export class FakeApi {
 
   get handlers() {
     return [
-      http.get("/api/model", () => HttpResponse.json({ name: "mock-model" })),
+      http.get("/api/model", () => HttpResponse.json({ name: this.model })),
       http.get("/api/profile", () => HttpResponse.json(this.profile)),
       http.put<{ owner: IconOwner }, { icon: string }>(
         "/api/profile/icons/:owner",
@@ -281,7 +285,8 @@ export class FakeApi {
         },
       ),
       http.post<never, ChatRequest>("/api/chat", async ({ request }) => {
-        const { id, target, repository, messages } = await request.json();
+        const { id, repository, messages, ...options } = await request.json();
+        const target = this.model ? options.target : "claude";
         const session = this.find(id);
         if (!session) return notFound();
         const { parts } = messages[0]!;

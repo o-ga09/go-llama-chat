@@ -184,7 +184,12 @@ func TestRun_KeepsTheEnvironmentBetweenTurns(t *testing.T) {
 }
 
 func TestWarm(t *testing.T) {
-	loggedIn := "if [ \"$1\" = auth ]; then echo '{\"loggedIn\":true}'; exit; fi\n"
+	loggedInClient := func(t *testing.T) *Client {
+		t.Helper()
+		c := newTestClient(t, loopScript)
+		writeFiles(t, c.configDir, map[string]string{credentialsFile: claudeLogin})
+		return c
+	}
 	run := func(t *testing.T, c *Client, id, resume string) (reply string, booted bool) {
 		t.Helper()
 		task := manualTask("x")
@@ -205,7 +210,7 @@ func TestWarm(t *testing.T) {
 	}
 
 	t.Run("正常系: 新しい会話のために用意しておく", func(t *testing.T) {
-		c := newTestClient(t, loggedIn+loopScript)
+		c := loggedInClient(t)
 		require.NoError(t, c.Warm(t.Context(), "", "", nil))
 		require.NoError(t, c.Warm(t.Context(), "", "", nil), "二重に用意しないこと")
 		wait(t, c)
@@ -220,7 +225,7 @@ func TestWarm(t *testing.T) {
 	})
 
 	t.Run("正常系: 起動の途中なら、終わるのを待って使う", func(t *testing.T) {
-		c := newTestClient(t, loggedIn+loopScript)
+		c := loggedInClient(t)
 		require.NoError(t, c.Warm(t.Context(), "", "", nil))
 		reply, _ := run(t, c, sessionID, "")
 		assert.Contains(t, reply, "1回目")
@@ -228,7 +233,7 @@ func TestWarm(t *testing.T) {
 	})
 
 	t.Run("正常系: 前の会話の続きのために用意しておく", func(t *testing.T) {
-		c := newTestClient(t, loggedIn+loopScript)
+		c := loggedInClient(t)
 		require.NoError(t, c.Warm(t.Context(), sessionID, "claude-1", nil))
 		wait(t, c)
 		reply, booted := run(t, c, sessionID, "claude-1")
@@ -237,7 +242,7 @@ func TestWarm(t *testing.T) {
 	})
 
 	t.Run("正常系: 使わないまま終了しても、片付ける", func(t *testing.T) {
-		c := newTestClient(t, loggedIn+loopScript)
+		c := loggedInClient(t)
 		require.NoError(t, c.Warm(t.Context(), "", "", nil))
 		c.closeIdle()
 		assert.Nil(t, c.warm)
@@ -245,7 +250,7 @@ func TestWarm(t *testing.T) {
 	})
 
 	t.Run("正常系: ログインしていなければ何もしない", func(t *testing.T) {
-		c := newTestClient(t, "echo '{}'")
+		c := newTestClient(t, loopScript)
 		require.NoError(t, c.Warm(t.Context(), "", "", nil))
 		assert.Nil(t, c.warm)
 	})
@@ -266,11 +271,10 @@ func TestRun_LimitsIdleEnvironments(t *testing.T) {
 func TestRun_Failures(t *testing.T) {
 	tests := []struct {
 		name, script, want string
-		needsLogin         bool
 	}{
-		{"異常系: 未ログイン", initLine + `echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'; exit 1`, "ログインし直してください", true},
-		{"異常系: 接続できない", initLine + `echo '{"type":"result","is_error":true,"result":"API Error: (ENOTFOUND)"}'; exit 1`, "Anthropicに接続できず", false},
-		{"異常系: その他のエラー", initLine + `echo '{"type":"result","is_error":true,"result":"boom"}'; exit 1`, "boom", false},
+		{"異常系: 未ログイン", initLine + `echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'; exit 1`, "ログインし直してください"},
+		{"異常系: 接続できない", initLine + `echo '{"type":"result","is_error":true,"result":"API Error: (ENOTFOUND)"}'; exit 1`, "Anthropicに接続できず"},
+		{"異常系: その他のエラー", initLine + `echo '{"type":"result","is_error":true,"result":"boom"}'; exit 1`, "boom"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -279,7 +283,6 @@ func TestRun_Failures(t *testing.T) {
 			taskErr, ok := errors.AsType[*TaskError](err)
 			require.True(t, ok, "got %v", err)
 			assert.Contains(t, taskErr.Message, tt.want)
-			assert.Equal(t, tt.needsLogin, taskErr.NeedsLogin)
 			assert.Len(t, result.Files, 1, "途中まで作ったファイルを返すこと")
 		})
 	}
@@ -373,23 +376,17 @@ case "$1 $2" in
   echo "$3" > "$CLAUDE_CONFIG_DIR/method"
   "$BROWSER" "https://claude.com/cai/oauth/authorize?redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fcallback"
   printf 'HTTP/1.0 200 OK\r\n\r\nok' | nc -l -p %d > /dev/null
-  touch "$CLAUDE_CONFIG_DIR/ok" ;;
-"auth logout") rm "$CLAUDE_CONFIG_DIR/ok" ;;
-"auth status")
-  if [ -f "$CLAUDE_CONFIG_DIR/ok" ]; then
-    echo '{"loggedIn":true,"email":"me@example.com","subscriptionType":"max"}'
-  else echo '{"loggedIn":false}'; exit 1; fi ;;
-esac`, port, port))
-	account, err := c.Account(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, Account{}, account)
+  echo '%s' > "$CLAUDE_CONFIG_DIR/.claude.json"
+  echo '%s' > "$CLAUDE_CONFIG_DIR/.credentials.json" ;;
+"auth logout") rm "$CLAUDE_CONFIG_DIR/.credentials.json" ;;
+*) exit 1 ;;
+esac`, port, port, claudeAccount, claudeLogin))
+	assert.Equal(t, Account{}, c.Account())
 
 	page, err := c.Login(t.Context(), LoginClaude)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(page, "https://claude.com/"))
-	account, err = c.Account(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, Account{Pending: true}, account)
+	assert.Equal(t, Account{Pending: true}, c.Account())
 
 	// ブラウザが認証を終えて戻ってくる。VMの中が待ち受けるまで、少しかかることがある。
 	require.Eventually(t, func() bool {
@@ -400,18 +397,60 @@ esac`, port, port))
 		return res.Body.Close() == nil && res.StatusCode == http.StatusOK
 	}, 10*time.Second, 50*time.Millisecond)
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
-		account, err := c.Account(t.Context())
-		require.NoError(collect, err)
-		assert.Equal(collect, Account{LoggedIn: true, Email: "me@example.com", Plan: "max"}, account)
+		assert.Equal(collect, Account{LoggedIn: true, Email: "me@example.com", Plan: "max"}, c.Account())
 	}, 10*time.Second, 50*time.Millisecond)
 	method, err := os.ReadFile(filepath.Join(c.configDir, "method"))
 	require.NoError(t, err)
 	assert.Equal(t, "--claudeai\n", string(method))
 
 	require.NoError(t, c.Logout(t.Context()))
-	account, err = c.Account(t.Context())
+	assert.Equal(t, Account{}, c.Account())
+}
+
+const (
+	claudeLogin   = `{"claudeAiOauth":{"accessToken":"token","refreshToken":"refresh","expiresAt":1,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}`
+	claudeAccount = `{"oauthAccount":{"emailAddress":"me@example.com"}}`
+)
+
+// 期待する値は、Claude Code 2.1.358 の claude auth status の答えに合わせている。
+func TestReadAccount(t *testing.T) {
+	tests := []struct {
+		name, credentials, config string
+		want                      Account
+	}{
+		{"正常系: 一度もログインしていない", "", "", Account{}},
+		{"正常系: claude.aiのアカウント", claudeLogin, claudeAccount, Account{LoggedIn: true, Email: "me@example.com", Plan: "max"}},
+		{"正常系: メールアドレスが分からない", claudeLogin, "", Account{LoggedIn: true, Plan: "max"}},
+		{"正常系: APIの従量課金", "", `{"primaryApiKey":"key","oauthAccount":{"emailAddress":"me@example.com"}}`, Account{LoggedIn: true, Email: "me@example.com"}},
+		{"正常系: ログアウトした後", `{}`, claudeAccount, Account{}},
+		{"正常系: MCPサーバーのログインだけがある", `{"mcpOAuth":{"x":{"accessToken":"token"}}}`, "", Account{}},
+		{"正常系: トークンが空", `{"claudeAiOauth":{"accessToken":"","scopes":["user:inference"]}}`, claudeAccount, Account{}},
+		{"正常系: 推論に使えないトークン", `{"claudeAiOauth":{"accessToken":"token","scopes":["user:profile"]}}`, claudeAccount, Account{}},
+		{"異常系: 読み取れなければ、ログイン済みとして扱う", `{"claudeAiOauth":"v2:..."}`, claudeAccount, Account{LoggedIn: true, Email: "me@example.com"}},
+		{"異常系: 書き込みの途中", `{"claudeAiOauth":{"acc`, "", Account{LoggedIn: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string]string{credentialsFile: tt.credentials, accountFile: tt.config} {
+				if content != "" {
+					writeFiles(t, dir, map[string]string{name: content})
+				}
+			}
+			assert.Equal(t, tt.want, readAccount(dir))
+		})
+	}
+}
+
+func TestStatus_DoesNotStartTheEnvironment(t *testing.T) {
+	c := newTestClient(t, "exit 1")
+	c.env.claudePath = "" // 起動しようとすると失敗する
+	writeFiles(t, c.configDir, map[string]string{credentialsFile: claudeLogin})
+
+	status, err := c.Status(t.Context())
+
 	require.NoError(t, err)
-	assert.False(t, account.LoggedIn)
+	assert.True(t, status.Ready())
 }
 
 func TestLogin_RetryAndQuitWhileWaiting(t *testing.T) {

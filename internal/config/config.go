@@ -22,7 +22,7 @@ const (
 
 // LLM はモデルと生成の設定。
 type LLM struct {
-	// Model はGGUFファイルのパス。
+	// Model はGGUFファイルのパス。空なら手元のモデルを使わず、すべての発言にClaudeが答える。
 	Model string `yaml:"model"`
 	// ContextSize は会話の履歴と応答を合わせたトークン数の上限。
 	ContextSize uint `yaml:"context_size"`
@@ -66,7 +66,7 @@ func BindLLM(fs *flag.FlagSet) *Loader {
 	l := &Loader{fs: fs, cfg: defaultLLM()}
 	c := &l.cfg
 	bind(l, fs.StringVar, &l.path, configFileFlag, "YAML file with LLM settings")
-	bind(l, fs.StringVar, &c.Model, "model", "path to a GGUF model file (required)")
+	bind(l, fs.StringVar, &c.Model, "model", "path to a GGUF model file; without it, Claude answers every message")
 	bind(l, fs.UintVar, &c.ContextSize, "context-size", "context window in tokens, capped at what the model was trained with")
 	bind(l, fs.IntVar, &c.MaxTokens, "max-tokens", "maximum tokens per reply; 0 means until the context is full")
 	bind(l, fs.IntVar, &c.Threads, "threads", "inference threads; 0 means choose from the number of CPUs")
@@ -154,9 +154,6 @@ func readFile(path string, cfg *LLM) error {
 }
 
 func (c LLM) validate() error {
-	if c.Model == "" {
-		return fmt.Errorf("model is required: set -model, %s, or model in the config file", envName("model"))
-	}
 	// NaNはどの比較でも偽になるため、範囲内であることを確かめる。
 	checks := []struct {
 		name string

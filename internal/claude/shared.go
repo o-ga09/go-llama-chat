@@ -114,7 +114,7 @@ func (s shared) tree(sessionID string) string {
 
 func (s shared) state() sharedState {
 	state := sharedState{}
-	readJSON(filepath.Join(s.dir, "state.json"), &state)
+	_ = readJSON(filepath.Join(s.dir, "state.json"), &state) // なければ、まだ使っていない
 	if state.Refs == nil {
 		state.Refs = map[string]string{}
 	}

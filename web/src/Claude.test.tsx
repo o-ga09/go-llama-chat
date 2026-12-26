@@ -293,6 +293,48 @@ describe("Claudeへの委任", () => {
     expect(await button("宛先: 手元のモデル")).toBeInTheDocument();
   });
 
+  describe("手元のモデルがないとき", () => {
+    it("宛先を選ばせず、すべての発言をClaudeに送る", async () => {
+      const api = await renderApp({ model: "", repositories: [{ path: "/src/app", name: "app" }] });
+      await userEvent.click(await button("リポジトリを選ぶ"));
+      await userEvent.click(await button(/\/src\/app/));
+      expect(screen.queryByRole("button", { name: /宛先/ })).not.toBeInTheDocument();
+      expect(screen.getByTitle("会話と添付をAnthropicに送ります")).toHaveTextContent("Claude");
+
+      await send("見て", csv);
+
+      await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+      expect(api.sessions[0]!.repository).toEqual({ path: "/src/app" });
+      expect(screen.queryByText(/手元のモデル/)).not.toBeInTheDocument();
+    });
+
+    it("添付の中身も渡ることを、送る前に知らせる", async () => {
+      await renderApp({ model: "" });
+      await userEvent.click(await button("ファイルを添付"));
+      await userEvent.upload(document.querySelector<HTMLInputElement>("input[type=file]")!, csv);
+      expect(await screen.findByText("ファイルの中身もClaudeに渡します。")).toBeVisible();
+    });
+
+    it("準備ができていなければ設定を案内し、手元のモデルには触れない", async () => {
+      await renderApp({ model: "", claude: emptyClaude() });
+      await send("やあ");
+      const guide = await region("Claudeの設定の案内");
+      expect(guide.queryByRole("button", { name: /手元のモデル/ })).not.toBeInTheDocument();
+
+      await userEvent.click(guide.getByRole("button", { name: "設定を開く" }));
+      expect(await screen.findByRole("radio", { name: "確認する" })).toBeInTheDocument();
+      expect(screen.queryByText(/手元のモデル/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/任せる前/)).not.toBeInTheDocument();
+    });
+
+    it("最初の画面では、Claudeと会話することを伝える", async () => {
+      server.use(...new FakeApi({ model: "" }).handlers);
+      render(<App />);
+      expect(await screen.findByText("Claudeと会話する")).toBeVisible();
+      expect(screen.queryByText(/ローカル/)).not.toBeInTheDocument();
+    });
+  });
+
   it("記録の一覧から、その会話を開ける", async () => {
     await renderApp({
       delegations: [

@@ -6,7 +6,7 @@
 
 ## 起動
 
-Go 1.27以上とNode.js、pnpm、GGUF形式のモデルが必要です。モデルは自動でダウンロードしないため、使いたいものを用意してください。
+Go 1.27以上とNode.js、pnpm、GGUF形式のモデルが必要です。モデルは自動でダウンロードしないため、使いたいものを用意してください。モデルなしで、[Claudeだけを使う](#手元のモデルを使わない)こともできます。
 
 ```sh
 (cd web && pnpm install && pnpm build)
@@ -18,9 +18,16 @@ http://127.0.0.1:8080 を開きます。
 | フラグ | 環境変数 | 既定値 | 説明 |
 | --- | --- | --- | --- |
 | `-vault` | `GO_LLAMA_CHAT_VAULT` | なし（必須） | 会話履歴を保存するVaultのルート |
-| `-addr` | なし | `127.0.0.1:8080` | 待ち受けアドレス。認証がないため、外部には公開しないでください |
+| `-addr` | `GO_LLAMA_CHAT_ADDR` | `127.0.0.1:8080` | 待ち受けアドレス。認証がないため、外部には公開しないでください |
 | `-repo-store` | `GO_LLAMA_CHAT_REPO_STORE` | なし | GitHubから取得したリポジトリを保存しておくフォルダー（[リポジトリ](#リポジトリ)） |
 | `-google-client-id` | `GO_LLAMA_CHAT_GOOGLE_CLIENT_ID` | なし | Googleアカウントの名前とアイコンを使う場合だけ設定します |
+
+### 手元のモデルを使わない
+
+`-model` を指定せずに起動すると、すべての発言にClaudeが答えます。先に[準備](#準備)をしてください。
+
+- 発言と添付は、確認なしでAnthropicに送られます。「確認する」の設定で尋ねるのは、新しい相手に接続する前などだけになります
+- 作業環境は、リポジトリを選ぶか、最初に発言したときに起動します
 
 ## モデルと生成の設定
 
@@ -28,7 +35,7 @@ http://127.0.0.1:8080 を開きます。
 
 | 設定ファイル | フラグ | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `model` | `-model` | なし（必須） | GGUFファイルのパス |
+| `model` | `-model` | なし | GGUFファイルのパス。指定しなければ、[Claudeだけを使います](#手元のモデルを使わない) |
 | `context_size` | `-context-size` | `4096` | 履歴と応答を合わせたトークン数の上限。モデルの学習時の長さを超える分は切り詰めます |
 | `max_tokens` | `-max-tokens` | `0` | 1回の応答の最大トークン数。`0` ならコンテキストが埋まるまで続けます |
 | `threads` | `-threads` | `0` | 推論に使うスレッド数。`0` なら論理CPU数の半分です |
@@ -167,22 +174,47 @@ Claude Codeは、[goccy/go-linux](https://github.com/goccy/go-linux)がアプリ
 | `~/Library/Caches/go-llama-chat/` | ダウンロードしたClaude Code・Linux・道具、GitHubのリポジトリ、パッケージのキャッシュ |
 | Vaultの `.go-llama-chat/claude.json` | 委任の設定 |
 
-### コンテナイメージに含める
-
-ビルド時に `claude` を入れて `-prepare-claude` を実行しておくと、起動した後のダウンロードが要りません。実行するときと同じユーザーで行ってください。
-
-```dockerfile
-RUN npm install -g @anthropic-ai/claude-code
-RUN server -prepare-claude
-```
-
-使えるのは、arm64のglibc版の `claude` だけです。Alpineやx86のイメージに入れたものはVMの中で動かないため、代わりに専用のものを `-prepare-claude` が取得します。
-
-今のログインは、ブラウザがサーバーと同じマシンで動いていることを前提にしています。離れたサーバーやコンテナではログインできません。
-
 ### バイナリの配布
 
-go-linuxはLinuxカーネルを含むため、ビルドしたバイナリを他人に配布するときはGPL-2.0の条件に従う必要があります。手元で動かすだけなら影響しません。詳しくは[go-linuxのLicense](https://github.com/goccy/go-linux#license)を見てください。
+go-linuxはLinuxカーネルを含むため、ビルドしたバイナリやコンテナイメージを他人に配布するときはGPL-2.0の条件に従う必要があります。手元で動かすだけなら影響しません。詳しくは[go-linuxのLicense](https://github.com/goccy/go-linux#license)を見てください。
+
+## Cloud Runで動かす
+
+自分だけが開けるサービスとして、Cloud Runで動かせます。手元のモデルは含めず、[Claudeだけを使います](#手元のモデルを使わない)。使わない間は止まり、かかるのはイメージの保管料だけです。
+
+**まだ準備の段階で、開けるのは画面と設定までです。** 次の制限があります。
+
+- Claudeにログインできず、返答は受け取れません。ログインの戻り先が、ブラウザと同じパソコンに限られるためです
+- 会話と設定は、しばらく使わずにサービスが止まると消えます
+- 添付できるのは、1ファイル32MiBまでです
+
+### デプロイ
+
+DockerとGoogle Cloud CLIが必要です。APIが無効なら、有効にするコマンドを表示して止まります。
+
+```sh
+export PROJECT_ID=<GCPプロジェクト>
+gcloud auth configure-docker asia-northeast1-docker.pkg.dev  # 最初に1回だけ
+./scripts/cloudrun.sh setup                                  # 最初に1回だけ
+./scripts/cloudrun.sh deploy
+./scripts/cloudrun.sh open                                   # http://127.0.0.1:8080 で開く
+```
+
+- サービスは、認証のないアクセスを受け付けません。`open` は、自分のGoogle Cloudのログインを付けて中継します。開けるのは、プロジェクトのオーナーか、Cloud Run 起動元（`roles/run.invoker`）のロールを持つ人だけです。**アプリには認証がないため、サービスを公開しないでください**
+- イメージには、作業環境に必要なもの（`-prepare-claude` で取得するもの）を入れてあります。起動した後にダウンロードはしません。Claude Codeは、アプリを変更してビルドし直すと新しくなります
+- イメージは非公開のレジストリに置きます。公開しないでください（[バイナリの配布](#バイナリの配布)）
+- 1 CPU、メモリ1GiBで、最大1台です。会話とファイルもメモリに置きます。作業環境は4GiBのメモリが必要なため、このサービスの中では動きません
+- やめるときは `./scripts/cloudrun.sh clean` で、作ったものをすべて消します
+
+### GitHubのトークンを渡す
+
+トークンは標準入力で渡し、Secret Managerに保存します。サービスには環境変数 `GH_TOKEN` として届き、イメージや設定ファイルには残りません。保存した後の `deploy` から使います。
+
+```sh
+gh auth token | ./scripts/cloudrun.sh token
+```
+
+`gh` のトークンは、自分のすべてのリポジトリを操作できます。絞りたいときは、必要なリポジトリだけを選んだ[fine-grained personal access token](https://github.com/settings/personal-access-tokens)を渡してください。
 
 ## アイコン
 

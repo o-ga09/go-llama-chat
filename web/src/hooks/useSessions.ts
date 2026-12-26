@@ -12,6 +12,9 @@ export function useModel() {
   return useQuery({ queryKey: queryKeys.model, queryFn: getModel, staleTime: Infinity });
 }
 
+/** 手元のモデルがなく、すべての発言にClaudeが答えるか。 */
+export const useClaudeOnly = () => useModel().data?.name === "";
+
 export function useSessionList() {
   return useQuery({ queryKey: queryKeys.sessionList, queryFn: listSessions });
 }

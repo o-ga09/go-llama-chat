@@ -47,7 +47,7 @@ func readMCPServers(file string) map[string]mcpServer {
 	var config struct {
 		Servers map[string]mcpServer `json:"mcpServers"`
 	}
-	if !readJSON(file, &config) {
+	if readJSON(file, &config) != nil {
 		return nil
 	}
 	servers := map[string]mcpServer{}

@@ -2,12 +2,13 @@ package claude
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -45,37 +46,59 @@ type loginAttempt struct {
 	done   chan struct{}
 }
 
-// Account はログインの状況を返す。VMの中のClaude Codeに尋ね、結果を覚えておく。
-func (c *Client) Account(ctx context.Context) (Account, error) {
+// Claude Codeがログイン情報を保存するファイル。
+const (
+	credentialsFile = ".credentials.json"
+	accountFile     = ".claude.json"
+)
+
+// Account はログインの状況を返す。
+func (c *Client) Account() Account {
+	account := readAccount(c.configDir)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.account == nil {
-		account, err := c.readAccount(ctx)
-		if err != nil {
-			return Account{}, err
-		}
-		c.account = &account
-	}
-	account := *c.account
 	account.Pending = c.login != nil
-	return account, nil
+	return account
 }
 
-func (c *Client) readAccount(ctx context.Context) (Account, error) {
-	res, err := c.exec(ctx, "auth", "status")
-	if err != nil {
-		return Account{}, fmt.Errorf("read claude account: %w", err)
+// readAccount は、Claude Codeが保存したログイン情報を直接読む。
+// claude auth status に尋ねると、そのために4GiBのメモリを確保してVMを起動することになる。
+//
+// 形式は公開されておらず、Claude Codeの更新で変わることがある（2.1.358で確認した）。読み取れないときは、
+// ログイン済みとして扱う。違っていれば、作業を始めたときにClaude Codeがエラーを返し、ログインを促せる。
+func readAccount(configDir string) Account {
+	var credentials struct {
+		OAuth struct {
+			AccessToken string   `json:"accessToken"`
+			Scopes      []string `json:"scopes"`
+			Plan        string   `json:"subscriptionType"`
+		} `json:"claudeAiOauth"`
 	}
-	var status struct {
-		LoggedIn bool   `json:"loggedIn"`
-		Email    string `json:"email"`
-		Plan     string `json:"subscriptionType"`
+	var config struct {
+		APIKey  string `json:"primaryApiKey"`
+		Account struct {
+			Email string `json:"emailAddress"`
+		} `json:"oauthAccount"`
 	}
-	// 未ログインなら終了コードは1だが、同じ形のJSONを返す。
-	if err := json.Unmarshal([]byte(res.Stdout), &status); err != nil {
-		return Account{}, fmt.Errorf("read claude account: exit code %d: %s: %w", res.ExitCode, strings.TrimSpace(res.Stderr), err)
+	read := func(name string, v any) error {
+		err := readJSON(filepath.Join(configDir, name), v)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // まだログインしていない
+		}
+		return err
 	}
-	return Account{LoggedIn: status.LoggedIn, Email: status.Email, Plan: status.Plan}, nil
+	err := errors.Join(read(credentialsFile, &credentials), read(accountFile, &config))
+	oauth := credentials.OAuth
+	switch {
+	case oauth.AccessToken != "" && slices.Contains(oauth.Scopes, "user:inference"):
+		return Account{LoggedIn: true, Email: config.Account.Email, Plan: oauth.Plan}
+	case config.APIKey != "":
+		return Account{LoggedIn: true, Email: config.Account.Email}
+	case err != nil:
+		slog.Warn("read claude account", "error", err)
+		return Account{LoggedIn: true, Email: config.Account.Email}
+	}
+	return Account{}
 }
 
 func (c *Client) exec(ctx context.Context, args ...string) (linux.Result, error) {
@@ -91,9 +114,6 @@ func (c *Client) exec(ctx context.Context, args ...string) (linux.Result, error)
 func (c *Client) Logout(ctx context.Context) error {
 	c.cancelLogin()
 	c.closeIdle()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.account = nil
 	res, err := c.exec(ctx, "auth", "logout")
 	if err == nil && res.ExitCode != 0 {
 		err = fmt.Errorf("claude auth logout: exit code %d", res.ExitCode)
@@ -156,7 +176,6 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.account = nil // 次に尋ねられたときに読み直す
 		if c.login == attempt {
 			c.login = nil
 		}

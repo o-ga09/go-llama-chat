@@ -28,8 +28,6 @@ const systemPrompt = `ここは利用者のパソコンから隔離されたLinu
 // TaskError は、利用者にそのまま見せられる失敗の理由。
 type TaskError struct {
 	Message string
-	// NeedsLogin は、ログインし直せば続けられること。
-	NeedsLogin bool
 }
 
 func (e *TaskError) Error() string { return e.Message }
@@ -124,11 +122,6 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		emit(e)
 	})
 	result = Result{Reply: reply, Hosts: l.gate.end()}
-	if taskErr, ok := errors.AsType[*TaskError](err); ok && taskErr.NeedsLogin {
-		c.mu.Lock()
-		c.account = nil
-		c.mu.Unlock()
-	}
 	if l.vm.repo != nil && !l.broken {
 		// 停止した後でも、そこまでのコミットは取り込めるようにする。
 		inspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
@@ -345,7 +338,7 @@ func taskError(result streamLine) *TaskError {
 	text := strings.ToLower(result.Result)
 	switch {
 	case strings.Contains(text, "/login") || strings.Contains(text, "authentication"):
-		return &TaskError{Message: "Claudeへのログインが切れています。ログインし直してください。", NeedsLogin: true}
+		return &TaskError{Message: "Claudeへのログインが切れています。ログインし直してください。"}
 	case strings.Contains(text, "enotfound") || strings.Contains(text, "can't reach") || strings.Contains(text, "connection error"):
 		return &TaskError{Message: "Anthropicに接続できず、作業が途中で止まりました。"}
 	case result.Result != "":

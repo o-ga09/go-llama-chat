@@ -104,7 +104,10 @@ export type SessionSummary = {
 
 export type Session = SessionSummary & { messages: Message[]; repository?: CodeRepository };
 
-export type Model = { name: string };
+export type Model = {
+  /** 空文字なら手元のモデルがなく、すべての発言にClaudeが答える。 */
+  name: string;
+};
 
 export const getModel = () => requestJson<Model>("/api/model");
 

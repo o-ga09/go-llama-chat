@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -260,8 +261,8 @@ func pluginHosts(configDir string) []string {
 			InstallPath string `json:"installPath"`
 		} `json:"plugins"`
 	}
-	if !readJSON(filepath.Join(configDir, "settings.json"), &settings) ||
-		!readJSON(filepath.Join(configDir, "plugins", "installed_plugins.json"), &installed) {
+	if readJSON(filepath.Join(configDir, "settings.json"), &settings) != nil ||
+		readJSON(filepath.Join(configDir, "plugins", "installed_plugins.json"), &installed) != nil {
 		return nil
 	}
 	var hosts []string
@@ -275,7 +276,7 @@ func pluginHosts(configDir string) []string {
 				continue
 			}
 			var servers map[string]json.RawMessage
-			if !readJSON(filepath.Join(configDir, relative, ".mcp.json"), &servers) {
+			if readJSON(filepath.Join(configDir, relative, ".mcp.json"), &servers) != nil {
 				continue
 			}
 			var nested map[string]json.RawMessage
@@ -298,7 +299,13 @@ func pluginHosts(configDir string) []string {
 	return hosts
 }
 
-func readJSON(file string, v any) bool {
+func readJSON(file string, v any) error {
 	data, err := os.ReadFile(file)
-	return err == nil && json.Unmarshal(data, v) == nil
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("decode %s: %w", filepath.Base(file), err)
+	}
+	return nil
 }

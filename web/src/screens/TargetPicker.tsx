@@ -4,6 +4,7 @@ import type { ChatTarget } from "../api/chat";
 import { sendsWithoutAsking } from "../api/claude";
 import {
   ClaudeMark,
+  FixedTarget,
   LocalMark,
   TargetItem,
   TargetLabel,
@@ -18,13 +19,22 @@ import { useClaude } from "../hooks/useClaude";
 import { useModel } from "../hooks/useSessions";
 
 export const LOCAL_NAME = "手元のモデル";
+const CLAUDE_NOTE = "会話と添付をAnthropicに送ります";
 
 /** 応答する相手を選ぶ。 */
 export function TargetPicker() {
   const { target, setTarget } = useChatActions();
-  const model = useModel().data?.name;
+  const { data: model, isPending } = useModel();
   const claude = useClaude().data;
   const toClaude = target === "claude";
+  if (isPending) return null; // 選べるかが分かるまで出さない
+  if (model?.name === "") {
+    return (
+      <FixedTarget title={CLAUDE_NOTE}>
+        <Cloud size={16} /> Claude
+      </FixedTarget>
+    );
+  }
   return (
     <DropdownMenu.Root>
       <TargetTrigger data-target={target} aria-label={`宛先: ${toClaude ? "Claude" : LOCAL_NAME}`}>
@@ -47,7 +57,7 @@ export function TargetPicker() {
                 <TargetNote>
                   {claude && sendsWithoutAsking(claude)
                     ? "難しい依頼は、確認せずClaudeに送ります"
-                    : model}
+                    : model?.name}
                 </TargetNote>
               </TargetText>
             </TargetItem>
@@ -57,7 +67,7 @@ export function TargetPicker() {
               </ClaudeMark>
               <TargetText>
                 <TargetName>Claude</TargetName>
-                <TargetNote>会話と添付をAnthropicに送ります</TargetNote>
+                <TargetNote>{CLAUDE_NOTE}</TargetNote>
               </TargetText>
             </TargetItem>
           </DropdownMenu.RadioGroup>

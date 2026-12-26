@@ -11,7 +11,7 @@ import { warmClaude } from "../api/claude";
 import type { CodeRepository, Message } from "../api/sessions";
 import { createAttachmentAdapter } from "../lib/attachmentAdapter";
 import { useSendMessage } from "./useSendMessage";
-import { useCreateSession, useSession } from "./useSessions";
+import { useClaudeOnly, useCreateSession, useSession } from "./useSessions";
 import { useUploadAttachments } from "./useUploadAttachments";
 
 const NO_MESSAGES: Message[] = [];
@@ -56,7 +56,8 @@ export function useChatRuntime() {
   const unsentSessionId = useRef<string>(undefined);
   const upload = useUploadAttachments();
   const sendMessage = useSendMessage();
-  const [target, setTarget] = useState<ChatTarget>("auto");
+  const [chosenTarget, setTarget] = useState<ChatTarget>("auto");
+  const target = useClaudeOnly() ? "claude" : chosenTarget;
   const [chosenRepository, setChosenRepository] = useState<CodeRepository>();
   const [attachmentError, setAttachmentError] = useState<Error>();
   const [attachmentAdapter] = useState(() =>

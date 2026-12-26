@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -24,6 +25,7 @@ import (
 )
 
 const (
+	addrEnv           = "GO_LLAMA_CHAT_ADDR"
 	vaultEnv          = "GO_LLAMA_CHAT_VAULT"
 	googleClientIDEnv = "GO_LLAMA_CHAT_GOOGLE_CLIENT_ID"
 	repoStoreEnv      = "GO_LLAMA_CHAT_REPO_STORE"
@@ -31,7 +33,7 @@ const (
 )
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "listen address")
+	addr := flag.String("addr", cmp.Or(os.Getenv(addrEnv), "127.0.0.1:8080"), "listen address (env: "+addrEnv+")")
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
 	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
@@ -79,14 +81,20 @@ func run(addr, vault, googleClientID, repoStore string, llmConfig *config.Loader
 	if err != nil {
 		return fmt.Errorf("LLM settings: %w", err)
 	}
-	// 読み込みは中断できないため、シグナルを捕捉する前に行い、Ctrl+Cで終了できるようにする。
-	slog.Info("loading model", "path", cfg.Model)
-	engine, err := llm.Open(cfg)
-	if err != nil {
-		return err
+	var generator server.Generator // モデルがなければnilのままにし、Claudeだけが答える
+	if cfg.Model == "" {
+		slog.Info("no local model: Claude answers every message")
+	} else {
+		// 読み込みは中断できないため、シグナルを捕捉する前に行い、Ctrl+Cで終了できるようにする。
+		slog.Info("loading model", "path", cfg.Model)
+		engine, openErr := llm.Open(cfg)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { err = errors.Join(err, engine.Close()) }()
+		slog.Info("model loaded", "name", engine.ModelName(), "context_size", engine.ContextSize())
+		generator = engine
 	}
-	defer func() { err = errors.Join(err, engine.Close()) }()
-	slog.Info("model loaded", "name", engine.ModelName(), "context_size", engine.ContextSize())
 
 	claudeConfig, err := claude.DefaultConfig(vault)
 	if err != nil {
@@ -108,7 +116,7 @@ func run(addr, vault, googleClientID, repoStore string, llmConfig *config.Loader
 			Sessions:       sessions,
 			Attachments:    session.NewVaultAttachmentStore(vault),
 			Profiles:       profile.NewVaultRepository(vault),
-			Generator:      engine,
+			Generator:      generator,
 			Delegate:       delegate,
 			ClaudeSettings: delegate.Settings,
 			Log:            delegate.Log,

@@ -104,7 +104,7 @@ func (s *server) answerDelegation(w http.ResponseWriter, r *http.Request) {
 	}
 	s.refresh(conversation)
 	last := len(conversation.Messages) - 1
-	if last < 1 || conversation.Messages[last].ID != r.PathValue("messageID") || !canAnswer(req.Action, conversation.Messages[last].Delegation) {
+	if last < 1 || conversation.Messages[last].ID != r.PathValue("messageID") || !s.canAnswer(req.Action, conversation.Messages[last].Delegation) {
 		writeError(w, http.StatusConflict, "the delegation can no longer be answered")
 		return
 	}
@@ -127,7 +127,7 @@ func (s *server) answerDelegation(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func canAnswer(action string, d *session.Delegation) bool {
+func (s *server) canAnswer(action string, d *session.Delegation) bool {
 	if d == nil {
 		return false
 	}
@@ -137,7 +137,7 @@ func canAnswer(action string, d *session.Delegation) bool {
 	case "resume":
 		return d.Status == session.DelegationFailed || d.Status == session.DelegationStopped
 	case "decline":
-		return d.Status != session.DelegationDone && !d.Active()
+		return s.Generator != nil && d.Status != session.DelegationDone && !d.Active()
 	}
 	return false
 }

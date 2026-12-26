@@ -61,8 +61,13 @@ type fixture struct {
 	url      string
 }
 
+// newFixture はサーバーを起動する。genがnilなら、手元のモデルがない。
 func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	t.Helper()
+	var generator server.Generator
+	if gen != nil {
+		generator = gen
+	}
 	vault := t.TempDir()
 	repo, err := session.NewVaultRepository(vault)
 	require.NoError(t, err)
@@ -70,7 +75,7 @@ func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	delegate := newFakeDelegate(t, vault)
 	srv := httptest.NewServer(server.New(server.Config{
 		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewVaultRepository(vault),
-		Generator: gen, Static: static, GoogleClientID: "client-id",
+		Generator: generator, Static: static, GoogleClientID: "client-id",
 		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
 	}))
 	t.Cleanup(srv.Close)
@@ -174,6 +179,13 @@ func TestModel(t *testing.T) {
 	status, _, body := do(t, "GET", f.url+"/api/model", "")
 	assert.Equal(t, 200, status)
 	assert.JSONEq(t, `{"name":"fake-model"}`, body)
+}
+
+func TestModel_WithoutLocalModel(t *testing.T) {
+	f := newFixture(t, nil)
+	status, _, body := do(t, "GET", f.url+"/api/model", "")
+	assert.Equal(t, 200, status)
+	assert.JSONEq(t, `{"name":""}`, body)
 }
 
 func TestChat_StreamsAISDKProtocolAndPersists(t *testing.T) {
