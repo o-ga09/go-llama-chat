@@ -94,6 +94,7 @@ type Client struct {
 	Log        *Log
 	Workspaces *Workspaces
 
+	data      storage.Store
 	env       *environment
 	configDir string
 	userDir   string
@@ -148,6 +149,7 @@ func New(cfg Config) (*Client, error) {
 		Settings:   newSettingsStore(cfg.Data, filepath.Join(cfg.UserDir, "settings.json")),
 		Log:        newLog(cfg.Data),
 		Workspaces: workspaces,
+		data:       cfg.Data,
 		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, cfg.NativeClaude, tools),
 		configDir:  cfg.ConfigDir,
 		userDir:    cfg.UserDir,

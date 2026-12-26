@@ -67,6 +67,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/delegations", s.listDelegations)
 	mux.HandleFunc("GET /api/repositories", s.listRepositories)
 	mux.HandleFunc("GET /api/claude", s.getClaude)
+	mux.HandleFunc("GET /api/claude/commands", s.listCommands)
 	mux.HandleFunc("POST /api/claude/warm", s.warmClaude)
 	mux.HandleFunc("POST /api/claude/environment", s.prepareClaude)
 	mux.HandleFunc("PUT /api/claude/settings", s.putClaudeSettings)

@@ -24,6 +24,8 @@ type Delegate interface {
 	// Warm は、次の発言に備えて作業環境を起動しておく。
 	Warm(ctx context.Context, sessionID, resume string, repository *session.CodeRepository) error
 	ValidateRepository(r session.CodeRepository) error
+	// CheckCommand は、発言がこのアプリで使えないスラッシュコマンドなら、理由を返す。
+	CheckCommand(ctx context.Context, r *session.CodeRepository, text string) error
 	// CanImport は、手元に取り込めるコミットがあるかを返す。
 	CanImport(sessionID string, r session.CodeRepository) bool
 }
@@ -81,6 +83,11 @@ func (r Runner) Run(ctx context.Context, turn Turn, host Host) {
 	status, err := r.Delegate.Status(ctx)
 	if err == nil && !status.Ready() {
 		err = claude.ErrNotReady
+	}
+	request := conversation.Messages[i-1].Content
+	run.command = claude.CommandName(request)
+	if err == nil {
+		err = r.Delegate.CheckCommand(ctx, conversation.Repository, request)
 	}
 	if err == nil {
 		err = r.Workspaces.Restore(ctx, turn.SessionID) // 残っているファイルによって、依頼に添えるものが変わる
@@ -157,6 +164,11 @@ func (r Runner) task(ctx context.Context, conversation *session.Session, history
 		d.Sent = append(d.Sent, names...)
 		prompt.WriteString("添付ファイル（/work に置いてあります）: " + strings.Join(names, "、") + "\n\n")
 	}
+	if claude.CommandName(request.Content) != "" {
+		// コマンドは、発言の先頭にないと動かない。
+		task.Context, task.Prompt = prompt.String(), strings.TrimSpace(request.Content)
+		return task
+	}
 	if strings.TrimSpace(request.Content) == "" {
 		prompt.WriteString("添付したファイルの内容を確認して、要点を教えてください。")
 	} else {
@@ -187,6 +199,7 @@ type turnRun struct {
 	turn         Turn
 	host         Host
 	conversation *session.Session
+	command      string // 頼まれたスラッシュコマンドの名前。なければ空
 
 	mu      sync.Mutex
 	message session.Message
@@ -313,6 +326,8 @@ func (run *turnRun) end(ctx context.Context, result claude.Result, err error) {
 		interrupt(d, session.DelegationDone)
 		if result.Reply != "" {
 			run.message.Content = result.Reply
+		} else if run.command != "" && run.message.Content == "" {
+			run.message.Content = "`/" + run.command + "` を実行しました。" // 「/compact」のように、何も答えないもの
 		}
 	case ctx.Err() != nil:
 		interrupt(d, session.DelegationStopped)

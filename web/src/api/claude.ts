@@ -105,6 +105,26 @@ export type LocalRepository = { path: string; name: string };
 
 export const listRepositories = () => requestJson<LocalRepository[]>("/api/repositories");
 
+/** Claude Codeのスラッシュコマンド。スキルとプラグインのコマンドも含む。 */
+export type Command = {
+  /** 先頭の「/」を除いた名前。 */
+  name: string;
+  description: string;
+  argumentHint?: string;
+  aliases?: string[];
+};
+
+export type CommandList = {
+  commands: Command[];
+  /** falseなら、このリポジトリで使えるものを、まだ確かめていない。 */
+  ready: boolean;
+};
+
+export const listCommands = ({ path, github }: CodeRepository = {}) =>
+  requestJson<CommandList>(
+    `/api/claude/commands?${new URLSearchParams({ path: path ?? "", github: github ?? "" })}`,
+  );
+
 /** 最初の発言を待たせないように、作業環境を先に起動しておく。 */
 export const warmClaude = (input: { sessionId?: string; repository?: CodeRepository }) =>
   request("/api/claude/warm", jsonBody("POST", input));

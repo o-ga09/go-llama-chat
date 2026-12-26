@@ -659,3 +659,44 @@ func TestRepository(t *testing.T) {
 	assert.Equal(t, 400, status)
 	assert.Equal(t, []string{s.ID + "|claude-1|/repos/app", "||/repos/app"}, f.delegate.warms)
 }
+
+func TestDelegation_Commands(t *testing.T) {
+	t.Run("正常系: コマンドは、間の会話と分けて渡す", func(t *testing.T) {
+		f := newFixture(t, &fakeGenerator{tokens: []string{"手元の応答"}})
+		s := f.createSession(t)
+		do(t, "POST", f.url+"/api/chat", chatTo("local", s.ID, "前の質問"))
+		do(t, "POST", f.url+"/api/chat", chatTo("claude", s.ID, " /review 12"))
+
+		require.Len(t, f.delegate.tasks, 1)
+		assert.Equal(t, "/review 12", f.delegate.tasks[0].Prompt)
+		assert.Contains(t, f.delegate.tasks[0].Context, "前の質問")
+	})
+
+	t.Run("正常系: 何も答えないコマンドは、実行したことを伝える", func(t *testing.T) {
+		f := newFixture(t, &fakeGenerator{})
+		f.delegate.run = func(context.Context, claude.Task, func(claude.Event)) (claude.Result, error) {
+			return claude.Result{}, nil
+		}
+		s := f.createSession(t)
+		_, _, body := do(t, "POST", f.url+"/api/chat", chatTo("claude", s.ID, "/compact"))
+		assert.Equal(t, "`/compact` を実行しました。", lastMessage(t, body).Content)
+	})
+
+	t.Run("異常系: 使えないコマンドは、送らずに理由を伝える", func(t *testing.T) {
+		f := newFixture(t, &fakeGenerator{})
+		s := f.createSession(t)
+		_, _, body := do(t, "POST", f.url+"/api/chat", chatTo("claude", s.ID, "/clear"))
+		d := lastMessage(t, body).Delegation
+		assert.Equal(t, session.DelegationFailed, d.Status)
+		assert.Contains(t, d.Error, "新しい会話")
+		assert.Empty(t, d.Sent)
+		assert.Empty(t, f.delegate.tasks)
+	})
+
+	t.Run("正常系: 使えるコマンドの一覧を返す", func(t *testing.T) {
+		f := newFixture(t, &fakeGenerator{})
+		status, _, body := do(t, "GET", f.url+"/api/claude/commands?github=o-ga09/app", "")
+		assert.Equal(t, 200, status)
+		assert.JSONEq(t, `{"commands":[],"ready":false}`, body)
+	})
+}

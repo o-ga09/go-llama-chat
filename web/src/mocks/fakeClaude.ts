@@ -1,4 +1,4 @@
-import type { Claude, DelegationLogEntry } from "../api/claude";
+import type { Claude, Command, DelegationLogEntry } from "../api/claude";
 import type { Delegation } from "../api/sessions";
 import type { FakeReply } from "./fakeApi";
 
@@ -16,6 +16,16 @@ export const emptyClaude = (): Claude => ({
   environment: { state: "empty" },
   account: { loggedIn: false },
 });
+
+export const sampleCommands = (): Command[] => [
+  { name: "commit", description: "変更内容を分析して、コミットする" },
+  { name: "compact", description: "会話を要約して、空きを増やす", argumentHint: "<要約への指示>" },
+  { name: "context", description: "コンテキストの使用量を表示する" },
+  { name: "create-pr", description: "ブランチの変更内容から、Pull Requestを作成する" },
+  { name: "review", description: "Pull Requestをレビューする", argumentHint: "[PRの番号]" },
+  { name: "security-review", description: "ブランチの変更を、安全性の面から確認する" },
+  { name: "usage", description: "プランの使用量を表示する", aliases: ["cost", "stats"] },
+];
 
 /** ダウンロードと認証を、少しずつ進める。 */
 export async function simulateDownload(claude: Claude) {

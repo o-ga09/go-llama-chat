@@ -51,7 +51,10 @@ func (e *TaskError) Error() string { return e.Message }
 type Task struct {
 	SessionID string
 	Prompt    string
-	Inputs    []Input
+	// Context は、コマンドを頼むときに、先に伝えておくこと。コマンドは発言の先頭にないと動かないため、
+	// Promptには含めない。
+	Context string
+	Inputs  []Input
 	// Resume は続きを頼むClaude Codeの会話のID。空なら新しい会話で始める。
 	Resume   string
 	Settings Settings
@@ -115,7 +118,6 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 	if err != nil {
 		return Result{}, err
 	}
-	prompt := task.Prompt
 	if l == nil {
 		if !booting {
 			showBoot()
@@ -129,13 +131,18 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		}
 		l = started
 		if task.Resume != "" {
-			prompt = c.workspaceNote(hadFiles, task.Repository != nil) + prompt
+			note := c.workspaceNote(hadFiles, task.Repository != nil)
+			if CommandName(task.Prompt) != "" {
+				task.Context = note + task.Context
+			} else {
+				task.Prompt = note + task.Prompt
+			}
 		}
 	}
 	stopKeeping := c.keepWork(task.SessionID, l)
 	defer stopKeeping()
 	l.gate.begin(ctx, task.Settings, task.Ask)
-	reply, err := c.runTurn(ctx, l, task, prompt, func(e Event) {
+	reply, err := c.runTurn(ctx, l, task, func(e Event) {
 		if booting {
 			booting = false
 			step := StartStep(session.StepDone)
@@ -164,18 +171,20 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 	return result, errors.Join(err, listErr)
 }
 
-func (c *Client) runTurn(ctx context.Context, l *live, task Task, prompt string, emit func(Event)) (string, error) {
+func (c *Client) runTurn(ctx context.Context, l *live, task Task, emit func(Event)) (string, error) {
 	if l.proc == nil || l.proc.sessionID != task.Resume {
 		if err := c.transcripts.restore(ctx, task.Resume, l.dir()); err != nil {
 			return "", err
 		}
 	}
-	if err := l.ensureProcess(ctx, c.args(l, task.Settings), l.dir(), task.Resume); err != nil {
+	if err := l.ensureProcess(ctx, c.args(l, task.Settings), l.dir(), task.Resume, func(reported []reportedCommand) {
+		c.saveCommands(task.Repository, reported)
+	}); err != nil {
 		return "", err
 	}
 	stop := func() {}
 	defer func() { stop() }()
-	return l.turn(ctx, prompt, func(e Event) {
+	return l.turn(ctx, task.Context, task.Prompt, func(e Event) {
 		if e.ClaudeSessionID != "" {
 			stop()
 			stop = c.transcripts.keep(e.ClaudeSessionID)
@@ -251,6 +260,12 @@ type streamLine struct {
 	} `json:"event"`
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
+	// Response は、こちらから送った control_request への返事。
+	Response struct {
+		Response struct {
+			Commands []reportedCommand `json:"commands"`
+		} `json:"response"`
+	} `json:"response"`
 }
 
 type contentBlock struct {

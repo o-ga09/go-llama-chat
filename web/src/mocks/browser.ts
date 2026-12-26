@@ -1,7 +1,7 @@
 import { network } from "virtual:msw";
 import { autoReply } from "./autoReply";
 import { FakeApi } from "./fakeApi";
-import { autoDelegate, sampleDelegations } from "./fakeClaude";
+import { autoDelegate, sampleCommands, sampleDelegations } from "./fakeClaude";
 import { sampleSessions } from "./sampleSessions";
 
 /** ブラウザ内でAPIを再現する。データはメモリ上にあり、再読み込みで初期状態に戻る。 */
@@ -13,6 +13,7 @@ export async function startMockApi() {
       name,
       path: `/Users/me/src/${name}`,
     })),
+    commands: { commands: sampleCommands(), ready: true },
     onChat: autoReply,
     onDelegate: autoDelegate,
   });

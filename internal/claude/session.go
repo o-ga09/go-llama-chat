@@ -237,7 +237,8 @@ type process struct {
 }
 
 // ensureProcess は、同じ指定で動いているプロセスがあれば使い、なければ会話を引き継いで起動する。
-func (l *live) ensureProcess(ctx context.Context, args []string, dir, resume string) error {
+// 起動したら、使えるコマンドを確かめて onCommands に渡す。
+func (l *live) ensureProcess(ctx context.Context, args []string, dir, resume string, onCommands func([]reportedCommand)) error {
 	if l.proc != nil {
 		if slices.Equal(l.proc.args, args) && l.proc.dir == dir && (resume == "" || resume == l.proc.sessionID) {
 			return nil
@@ -263,14 +264,18 @@ func (l *live) ensureProcess(ctx context.Context, args []string, dir, resume str
 	if err := cmd.Start(l.gate.ctx); err != nil {
 		return fmt.Errorf("start claude: %w", err)
 	}
-	go p.read(l.gate.ctx, stdout)
+	go p.read(l.gate.ctx, stdout, onCommands)
 	l.proc = p
+	// Agent SDKと同じ形の、最初のやり取り。返事に、使えるコマンドの一覧が入る。
+	if err := p.send(controlRequest("initialize", "initialize")); err != nil {
+		slog.Warn("ask claude for commands", "error", err) // 終了していれば、依頼を送るときに分かる
+	}
 	return ctx.Err()
 }
 
 // read は、Claude Codeの出力を1行ずつ読む。
 // https://code.claude.com/docs/en/headless
-func (p *process) read(ctx context.Context, r io.Reader) {
+func (p *process) read(ctx context.Context, r io.Reader, onCommands func([]reportedCommand)) {
 	defer close(p.lines)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, maxEventBytes)
@@ -278,6 +283,13 @@ func (p *process) read(ctx context.Context, r io.Reader) {
 		var line streamLine
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
 			slog.Warn("skip unreadable claude output", "error", err)
+			continue
+		}
+		if line.Type == "control_response" {
+			// 先に起動しただけのときは、次の依頼までlinesを誰も読まないので、ここで受け取る。
+			if commands := line.Response.Response.Commands; commands != nil {
+				onCommands(commands)
+			}
 			continue
 		}
 		select {
@@ -319,18 +331,33 @@ func (p *process) send(message any) error {
 	return err
 }
 
-func userMessage(text string) any {
+// contextMessage は、返答を求めずに、次の依頼の前提を伝える発言。
+func contextMessage(text string) any {
+	message := userMessage(text)
+	message["shouldQuery"] = false
+	return message
+}
+
+func controlRequest(id, subtype string) any {
+	return map[string]any{"type": "control_request", "request_id": id, "request": map[string]any{"subtype": subtype}}
+}
+
+func userMessage(text string) map[string]any {
 	return map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}},
 	}
 }
 
-// turn は1回の依頼を送り、結果が出るまで経過を伝える。
+// turn は1回の依頼を送り、結果が出るまで経過を伝える。prefaceがあれば、先に伝えておく。
 // ctxが終わったら中断を指示し、プロセスは次の依頼のために残す。
-func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply string, err error) {
+func (l *live) turn(ctx context.Context, preface, prompt string, emit func(Event)) (reply string, err error) {
 	p := l.proc
-	if err := p.send(userMessage(prompt)); err != nil {
+	first := any(userMessage(prompt))
+	if preface != "" {
+		first = contextMessage(preface)
+	}
+	if err := p.send(first); err != nil {
 		l.stopProcess()
 		return "", fmt.Errorf("send to claude: %w: %s", err, p.stderr)
 	}
@@ -363,14 +390,19 @@ func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply
 				l.stopProcess() // 認証切れなどから立ち直れるように、次は起動し直す
 				return "", taskError(line)
 			}
+			if preface != "" { // 前提が伝わったので、ここから依頼を始める
+				preface = ""
+				if err := p.send(userMessage(prompt)); err != nil {
+					l.stopProcess()
+					return "", fmt.Errorf("send to claude: %w: %s", err, p.stderr)
+				}
+				continue
+			}
 			return line.Result, nil
 		case <-canceled:
 			canceled, deadline = nil, time.After(interruptTimeout)
 			// Agent SDKと同じ形の、中断の指示。
-			_ = p.send(map[string]any{
-				"type": "control_request", "request_id": "interrupt-" + strconv.FormatInt(time.Now().UnixNano(), 36),
-				"request": map[string]any{"subtype": "interrupt"},
-			})
+			_ = p.send(controlRequest("interrupt-"+strconv.FormatInt(time.Now().UnixNano(), 36), "interrupt"))
 		case <-deadline:
 			l.broken = true
 			return "", ctx.Err()

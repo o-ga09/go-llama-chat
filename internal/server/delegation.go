@@ -25,6 +25,8 @@ type Delegate interface {
 	SubmitLoginCode(ctx context.Context, code string) error
 	Logout(ctx context.Context) error
 	Repositories() []claude.LocalRepository
+	// Commands は、使えるスラッシュコマンドを返す。作業環境は起動しない。
+	Commands(ctx context.Context, r *session.CodeRepository) (claude.CommandList, error)
 	ImportBranches(ctx context.Context, sessionID string, r session.CodeRepository) ([]string, error)
 }
 
@@ -213,6 +215,22 @@ func (s *server) saveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) listRepositories(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.Delegate.Repositories())
+}
+
+// listCommands は、入力の候補に見せるスラッシュコマンドを返す。
+func (s *server) listCommands(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	var repository *session.CodeRepository
+	if path, github := query.Get("path"), query.Get("github"); path != "" || github != "" {
+		repository = &session.CodeRepository{Path: path, GitHub: github}
+	}
+	commands, err := s.Delegate.Commands(r.Context(), repository)
+	if err != nil {
+		slog.Error("claude commands", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	writeJSON(w, http.StatusOK, commands)
 }
 
 // warmClaude は、宛先にClaudeを選んだときに呼ばれ、最初の発言を待たせないように準備する。
