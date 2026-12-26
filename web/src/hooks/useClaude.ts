@@ -3,11 +3,13 @@ import {
   answerAccess,
   type Claude,
   getClaude,
+  importRepository,
   listDelegations,
+  listRepositories,
   loginClaude,
   saveWorkspaceFiles,
 } from "../api/claude";
-import type { Session } from "../api/sessions";
+import type { Message, Session } from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
 const POLL_INTERVAL_MS = 1000;
@@ -50,23 +52,39 @@ export function useAnswerAccess() {
   });
 }
 
-type SaveInput = { sessionId: string; messageId: string; paths: string[] };
-
-export function useSaveFiles() {
+/** 発言を変えるAPIは更新後の発言を返すため、キャッシュの同じ発言と置き換える。 */
+function useUpdateMessage<Input extends { sessionId: string }>(
+  mutationFn: (input: Input) => Promise<Message>,
+) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ sessionId, messageId, paths }: SaveInput) =>
-      saveWorkspaceFiles(sessionId, messageId, paths),
-    onSuccess: (saved, { sessionId }) =>
+    mutationFn,
+    onSuccess: (updated, { sessionId }) =>
       queryClient.setQueryData<Session>(
         queryKeys.session(sessionId),
         (session) =>
           session && {
             ...session,
-            messages: session.messages.map((m) => (m.id === saved.id ? saved : m)),
+            messages: session.messages.map((m) => (m.id === updated.id ? updated : m)),
           },
       ),
   });
+}
+
+type MessageInput = { sessionId: string; messageId: string };
+
+export const useSaveFiles = () =>
+  useUpdateMessage(({ sessionId, messageId, paths }: MessageInput & { paths: string[] }) =>
+    saveWorkspaceFiles(sessionId, messageId, paths),
+  );
+
+export const useImportRepository = () =>
+  useUpdateMessage(({ sessionId, messageId }: MessageInput) =>
+    importRepository(sessionId, messageId),
+  );
+
+export function useRepositories() {
+  return useQuery({ queryKey: queryKeys.repositories, queryFn: listRepositories });
 }
 
 export function useDelegationLog() {

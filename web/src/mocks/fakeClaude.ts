@@ -101,6 +101,15 @@ export async function autoDelegate(reply: FakeReply, claude: Claude) {
     {
       status: "done",
       files,
+      ...(reply.repository && {
+        repository: {
+          name: (reply.repository.github ?? reply.repository.path!).split("/").at(-1)!,
+          branch: "feature/sales-report",
+          commits: 2,
+          uncommitted: 0,
+          importable: !!reply.repository.path,
+        },
+      }),
       steps: delegation.steps!.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)),
     },
     content,

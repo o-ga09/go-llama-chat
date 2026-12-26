@@ -6,10 +6,11 @@ import {
   type DelegationLogEntry,
   type HostGroup,
   isReady,
+  type LocalRepository,
   type LoginMethod,
 } from "../api/claude";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
-import type { Attachment, Delegation, Message, Session } from "../api/sessions";
+import type { Attachment, CodeRepository, Delegation, Message, Session } from "../api/sessions";
 import { readyClaude, simulateDownload, simulateLogin } from "./fakeClaude";
 
 const now = () => new Date().toISOString();
@@ -92,6 +93,11 @@ export class FakeReply {
     });
   }
 
+  /** 会話で扱っているリポジトリ。 */
+  get repository() {
+    return this.session.repository;
+  }
+
   delta(delta: string) {
     this.message = { ...this.message, content: this.message.content + delta };
     this.emit({ type: "text-delta", id: "text", delta });
@@ -148,13 +154,19 @@ type Options = {
   /** Claudeが作業を始めるたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して進める。 */
   onDelegate?: (reply: FakeReply, claude: Claude) => void;
   delegations?: DelegationLogEntry[];
+  repositories?: LocalRepository[];
 };
 
 type ChatPart =
   | { type: "text"; text: string }
   | { type: "file"; mediaType: string; filename: string; url: string };
 
-type ChatRequest = { id: string; target: ChatTarget; messages: { parts: ChatPart[] }[] };
+type ChatRequest = {
+  id: string;
+  target: ChatTarget;
+  repository?: CodeRepository;
+  messages: { parts: ChatPart[] }[];
+};
 
 const stream = (reply: FakeReply) =>
   new HttpResponse(reply.body, { headers: { "Content-Type": "text/event-stream" } });
@@ -172,6 +184,9 @@ export class FakeApi {
   accessAnswer?: { allow: boolean; remember: boolean };
   loginMethod?: LoginMethod;
   readonly delegations: DelegationLogEntry[];
+  /** 先に起動するように頼まれた内容。 */
+  readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
+  private readonly repositories: LocalRepository[];
   private readonly onChat: Options["onChat"];
   private readonly onDelegate: Options["onDelegate"];
   private readonly googleClientId: string;
@@ -192,6 +207,7 @@ export class FakeApi {
     this.onDelegate = options.onDelegate;
     this.claude = claude;
     this.delegations = delegations;
+    this.repositories = options.repositories ?? [];
     this.googleClientId = googleClientId;
   }
 
@@ -265,7 +281,7 @@ export class FakeApi {
         },
       ),
       http.post<never, ChatRequest>("/api/chat", async ({ request }) => {
-        const { id, target, messages } = await request.json();
+        const { id, target, repository, messages } = await request.json();
         const session = this.find(id);
         if (!session) return notFound();
         const { parts } = messages[0]!;
@@ -278,6 +294,7 @@ export class FakeApi {
         if (session.messages.length === 0) {
           session.title = prompt.trim().split("\n")[0] || attachments[0]!.name;
         }
+        if (target === "claude") session.repository ??= repository;
         const sent = newMessage(nextId(session), "user", prompt);
         put(session, attachments.length > 0 ? { ...sent, attachments } : sent);
         const message = newMessage(nextId(session), "assistant", "");
@@ -335,6 +352,24 @@ export class FakeApi {
           return new HttpResponse(null, { status: 204 });
         },
       ),
+      http.post<{ id: string; messageId: string }>(
+        "/api/sessions/:id/messages/:messageId/repository",
+        ({ params }) => {
+          const session = this.find(params.id);
+          const message = session?.messages.find((m) => m.id === params.messageId);
+          const repository = message?.delegation?.repository;
+          if (!session || !message?.delegation || !repository) return notFound();
+          const imported = [`claude/${repository.branch}`];
+          const delegation = { ...message.delegation, repository: { ...repository, imported } };
+          put(session, { ...message, delegation });
+          return HttpResponse.json({ ...message, delegation });
+        },
+      ),
+      http.get("/api/repositories", () => HttpResponse.json(this.repositories)),
+      http.post<never, FakeApi["warms"][number]>("/api/claude/warm", async ({ request }) => {
+        this.warms.push(await request.json());
+        return new HttpResponse(null, { status: 202 });
+      }),
       http.get("/api/delegations", () => HttpResponse.json(this.delegations)),
       http.get("/api/claude", () => HttpResponse.json(this.claude)),
       http.put<never, ClaudeSettings>("/api/claude/settings", async ({ request }) => {

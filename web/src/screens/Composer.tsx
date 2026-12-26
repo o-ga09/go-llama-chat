@@ -3,6 +3,7 @@ import { ArrowUp, Paperclip, Square } from "lucide-react";
 import { AttachButton, AttachmentDropzone, DropGuide } from "../components/ui/attachments";
 import {
   ComposerInput,
+  ComposerOptions,
   ComposerRoot,
   ComposerToolbar,
   Key,
@@ -13,6 +14,7 @@ import {
 } from "../components/ui/composer";
 import { useChatActions } from "../hooks/useChatActions";
 import { DraftAttachments } from "./Attachments";
+import { RepositoryPicker } from "./RepositoryPicker";
 import { TargetPicker } from "./TargetPicker";
 
 const modifierKey = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl";
@@ -36,7 +38,10 @@ export function Composer({ placeholder }: { placeholder: string }) {
             <AttachButton aria-label="ファイルを添付" title="ファイルを添付">
               <Paperclip size={16} />
             </AttachButton>
-            <TargetPicker />
+            <ComposerOptions>
+              <TargetPicker />
+              {target === "claude" && <RepositoryPicker />}
+            </ComposerOptions>
             <AuiIf condition={(s) => !s.thread.isRunning}>
               <SendButton aria-label="送信">
                 <ArrowUp size={16} />

@@ -9,6 +9,10 @@ export async function startMockApi() {
   const api = new FakeApi({
     sessions: sampleSessions(),
     delegations: sampleDelegations(),
+    repositories: ["go-llama-sample", "dotfiles"].map((name) => ({
+      name,
+      path: `/Users/me/src/${name}`,
+    })),
     onChat: autoReply,
     onDelegate: autoDelegate,
   });

@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import type { AccessKind } from "../api/sessions";
 import {
   type Claude,
   type ClaudeMode,
@@ -83,8 +84,8 @@ function EnvironmentRow({ environment, onPrepare }: EnvironmentRowProps) {
   const downloading = totalBytes > 0 && loadedBytes < totalBytes;
   const note = {
     empty: hostClaude
-      ? "Linuxを入れます。約50MBです。Claude Codeは、入っているものを使います。"
-      : "LinuxとClaude Codeを入れます。約200MBです。",
+      ? "Linuxと道具を入れます。約300MBです。Claude Codeは、入っているものを使います。"
+      : "Linux、道具、Claude Codeを入れます。約450MBです。",
     preparing: downloading
       ? `${megabytes(loadedBytes)} / ${megabytes(totalBytes)}MB`
       : "準備しています…",
@@ -250,21 +251,26 @@ function ModelRow({ model, onChange }: { model: string; onChange: (model: string
   );
 }
 
+const kindNotes: Partial<Record<AccessKind | "host", string>> = {
+  mcp: "ツールの使用",
+  "github-write": "書き込み",
+};
+
 type AllowedHostsProps = { groups: Claude["allowedHosts"]; onRemove: (id: string) => void };
 
 function AllowedHosts({ groups, onRemove }: AllowedHostsProps) {
   return (
     <div>
-      <SettingTitle>確認せずに接続できる相手</SettingTitle>
+      <SettingTitle>確認せずに許可するもの</SettingTitle>
       <SettingsNote>
         Claudeとの通信は、いつも許可しています。
-        {groups.length === 0 && "ほかの相手には、接続のたびに確認します。"}
+        {groups.length === 0 && "ほかは、そのつど確認します。"}
       </SettingsNote>
-      {groups.map(({ id, label, hosts }) => (
+      {groups.map(({ id, kind, label, hosts }) => (
         <SettingRow key={id}>
           <SettingText>
             {label}
-            <SettingsNote>{hosts.join("、")}</SettingsNote>
+            <SettingsNote>{kindNotes[kind ?? "host"] ?? hosts.join("、")}</SettingsNote>
           </SettingText>
           <SecondaryButton aria-label={`${label}の許可を取り消す`} onClick={() => onRemove(id)}>
             取り消す

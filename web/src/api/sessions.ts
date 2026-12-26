@@ -33,6 +33,39 @@ export type DelegationFile = {
   expired?: boolean;
 };
 
+/** 許可を尋ねる操作。kindがなければ、新しい相手への接続。 */
+export type AccessKind = "mcp" | "github-write";
+
+export type AccessRequest = {
+  id: string;
+  kind?: AccessKind;
+  label: string;
+  hosts: string[];
+  /** 許可を求めるきっかけになった操作。 */
+  detail?: string;
+};
+
+/** Claudeに扱わせるリポジトリ。どちらか一方だけが入る。 */
+export type CodeRepository = {
+  /** このパソコンにあるリポジトリ。 */
+  path?: string;
+  /** GitHubの「所有者/名前」。 */
+  github?: string;
+};
+
+/** 作業した後のリポジトリの状態。 */
+export type DelegationRepository = {
+  name: string;
+  branch: string;
+  /** 作業を始めてから増えたコミットの数。 */
+  commits: number;
+  /** コミットしていないファイルの数。 */
+  uncommitted: number;
+  importable?: boolean;
+  /** 手元のリポジトリに取り込んだブランチ。 */
+  imported?: string[];
+};
+
 /** 応答をClaudeに任せた経過と結果。 */
 export type Delegation = {
   id: string;
@@ -43,8 +76,9 @@ export type Delegation = {
   sent?: string[];
   steps?: DelegationStep[];
   files?: DelegationFile[];
+  repository?: DelegationRepository;
   /** 許可を待っている接続。 */
-  access?: { id: string; label: string; hosts: string[] };
+  access?: AccessRequest;
   startedAt?: string;
   durationMs?: number;
   error?: string;
@@ -68,7 +102,7 @@ export type SessionSummary = {
   updatedAt: string;
 };
 
-export type Session = SessionSummary & { messages: Message[] };
+export type Session = SessionSummary & { messages: Message[]; repository?: CodeRepository };
 
 export type Model = { name: string };
 

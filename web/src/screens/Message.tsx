@@ -25,6 +25,7 @@ import {
   DelegationOffer,
   DelegationOutcome,
   DelegationProgress,
+  RepositoryChanges,
 } from "./Delegation";
 
 export function UserMessage() {
@@ -134,6 +135,9 @@ function Work({ delegation }: { delegation: Delegation }) {
       <DelegationProgress delegation={delegation} />
       <DelegationOutcome messageId={id} delegation={delegation} answerable={answerable} />
       <ReplyText />
+      {delegation.repository && (
+        <RepositoryChanges messageId={id} repository={delegation.repository} />
+      )}
       {!!delegation.files?.length && <DelegationFiles messageId={id} files={delegation.files} />}
     </WorkSections>
   );

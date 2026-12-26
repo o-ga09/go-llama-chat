@@ -145,13 +145,30 @@ describe("Claudeへの委任", () => {
     const { delegation } = api.reply!.message;
     api.reply!.update({ delegation: { ...delegation!, ...working, status: "waiting", access } });
 
-    const question = within(await screen.findByRole("group", { name: "接続の許可" }));
+    const question = within(await screen.findByRole("group", { name: "許可の確認" }));
     expect(question.getByText("Pythonパッケージの配布元への接続を許可しますか？")).toBeVisible();
     await userEvent.click(question.getByRole("checkbox", { name: "次からは確認しない" }));
     await userEvent.click(question.getByRole("button", { name }));
 
     expect(await answered).toBe(expected.allow);
     expect(api.accessAnswer).toEqual(expected);
+  });
+
+  it.each([
+    [{ kind: "mcp", label: "Gmail" }, "「Gmail」のツールの使用を許可しますか？"],
+    [{ kind: "github-write", label: "GitHub" }, "GitHubへの書き込みを許可しますか？"],
+  ] as const)("隔離した環境の外への操作は、内容を見せて尋ねる", async (target, title) => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    const { delegation } = api.reply!.message;
+    const access = { id: "x", hosts: [], detail: "POST /repos/o/r/issues", ...target };
+    api.reply!.update({ delegation: { ...delegation!, ...working, status: "waiting", access } });
+
+    const question = within(await screen.findByRole("group", { name: "許可の確認" }));
+    expect(question.getByText(title)).toBeVisible();
+    expect(question.getByText("POST /repos/o/r/issues")).toBeVisible();
   });
 
   it("作業を停止し、続きから再開できる", async () => {
@@ -210,6 +227,62 @@ describe("Claudeへの委任", () => {
     await userEvent.click(await button("ファイルを添付"));
     await userEvent.upload(document.querySelector<HTMLInputElement>("input[type=file]")!, csv);
     expect(await screen.findByText(note)).toBeVisible();
+  });
+
+  it("Claudeを選ぶと先に起動し、選んだリポジトリで作業して、結果を手元に取り込む", async () => {
+    const api = await renderApp({
+      repositories: [
+        { path: "/src/app", name: "app" },
+        { path: "/src/other", name: "other" },
+      ],
+    });
+    expect(screen.queryByRole("button", { name: "リポジトリを選ぶ" })).not.toBeInTheDocument();
+    await chooseClaude();
+    await userEvent.click(await button("リポジトリを選ぶ"));
+    await userEvent.type(screen.getByRole("textbox", { name: "リポジトリを探す" }), "app");
+    expect(screen.queryByRole("button", { name: /other/ })).not.toBeInTheDocument();
+    await userEvent.click(await button(/\/src\/app/));
+    expect(await button("リポジトリを選ぶ")).toHaveTextContent("app");
+    await waitFor(() =>
+      expect(api.warms).toEqual([
+        { sessionId: "s1" },
+        { sessionId: "s1", repository: { path: "/src/app" } },
+      ]),
+    );
+
+    await send("直して");
+    await waitFor(() => expect(api.sessions[0]!.repository).toEqual({ path: "/src/app" }));
+    const { delegation } = api.reply!.message;
+    const repository = { name: "app", branch: "fix/x", commits: 2, uncommitted: 1 };
+    api.reply!.update({
+      content: "直しました",
+      delegation: {
+        ...delegation!,
+        model: "Opus 5.6",
+        status: "done",
+        repository: { ...repository, importable: true },
+      },
+    });
+    api.reply!.finish();
+
+    await button("送信");
+    const changes = await region("リポジトリの変更");
+    expect(changes.getByText("fix/x に2件のコミット、コミットしていない変更が1件")).toBeVisible();
+    await userEvent.click(changes.getByRole("button", { name: "手元に取り込む" }));
+    expect(await changes.findByText(/手元の claude\/fix\/x に入れました/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "リポジトリを選ぶ" })).not.toBeInTheDocument();
+  });
+
+  it("GitHubのリポジトリは、URLでも指定できる", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await userEvent.click(await button("リポジトリを選ぶ"));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "リポジトリを探す" }),
+      "https://github.com/me/app.git",
+    );
+    await userEvent.click(await button(/GitHubから取得/));
+    await waitFor(() => expect(api.warms.at(-1)?.repository).toEqual({ github: "me/app" }));
   });
 
   it("別の会話に移ると、宛先は手元のモデルに戻る", async () => {
@@ -304,7 +377,7 @@ describe("Claudeの設定", () => {
     claude.environment.hostClaude = true;
     await renderApp({ claude });
     await openSettings();
-    expect(await screen.findByText(/Linuxを入れます。約50MBです。/)).toBeVisible();
+    expect(await screen.findByText(/Linuxと道具を入れます。約300MBです。/)).toBeVisible();
 
     claude.environment = { state: "ready", hostClaude: true };
     await userEvent.click(screen.getByRole("radio", { name: "Auto" }));
@@ -330,7 +403,7 @@ describe("Claudeの設定", () => {
 
     await waitFor(() => expect(api.claude.settings.mode).toBe("bypassPermissions"));
     await waitFor(() =>
-      expect(screen.queryByText("確認せずに接続できる相手")).not.toBeInTheDocument(),
+      expect(screen.queryByText("確認せずに許可するもの")).not.toBeInTheDocument(),
     );
   });
 });

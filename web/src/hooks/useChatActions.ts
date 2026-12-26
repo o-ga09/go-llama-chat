@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
 import type { ChatTarget, DelegationAnswer } from "../api/chat";
+import type { CodeRepository } from "../api/sessions";
 
 export type SettingsTabName = "profile" | "claude";
 
@@ -7,6 +8,10 @@ type ChatActions = {
   sessionId: string | undefined;
   target: ChatTarget;
   setTarget: (target: ChatTarget) => void;
+  repository: CodeRepository | undefined;
+  /** すでにClaudeに任せていて、リポジトリを変えられない。 */
+  repositoryFixed: boolean;
+  setRepository: (repository: CodeRepository | undefined) => void;
   answerDelegation: (messageId: string, answer: DelegationAnswer) => void;
   openSettings: (tab: SettingsTabName, returnFocusTo?: HTMLElement | null) => void;
 };

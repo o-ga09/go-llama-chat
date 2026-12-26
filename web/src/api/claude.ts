@@ -1,5 +1,5 @@
 import { jsonBody, request, requestJson } from "./client";
-import type { DelegationStatus, Message } from "./sessions";
+import type { AccessRequest, CodeRepository, DelegationStatus, Message } from "./sessions";
 
 /** 確認の仕方。名前と意味はClaude Codeの権限モードと同じ。 */
 export type ClaudeMode = "manual" | "auto" | "bypassPermissions";
@@ -13,7 +13,7 @@ export type ClaudeSettings = {
   allowedHosts: string[];
 };
 
-export type HostGroup = { id: string; label: string; hosts: string[] };
+export type HostGroup = Omit<AccessRequest, "detail">;
 
 export type Claude = {
   environment: {
@@ -84,4 +84,19 @@ export const saveWorkspaceFiles = (sessionId: string, messageId: string, paths: 
   requestJson<Message>(
     `${sessionUrl(sessionId)}/messages/${encodeURIComponent(messageId)}/files`,
     jsonBody("POST", { paths }),
+  );
+
+export type LocalRepository = { path: string; name: string };
+
+export const listRepositories = () => requestJson<LocalRepository[]>("/api/repositories");
+
+/** 最初の発言を待たせないように、作業環境を先に起動しておく。 */
+export const warmClaude = (input: { sessionId?: string; repository?: CodeRepository }) =>
+  request("/api/claude/warm", jsonBody("POST", input));
+
+/** 作業したブランチを手元のリポジトリに取り込み、更新後の発言を受け取る。 */
+export const importRepository = (sessionId: string, messageId: string) =>
+  requestJson<Message>(
+    `${sessionUrl(sessionId)}/messages/${encodeURIComponent(messageId)}/repository`,
+    { method: "POST" },
   );

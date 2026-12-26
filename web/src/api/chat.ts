@@ -1,6 +1,6 @@
 import { attachmentUrl } from "./attachments";
 import { jsonBody, request } from "./client";
-import type { Attachment, Message } from "./sessions";
+import type { Attachment, CodeRepository, Message } from "./sessions";
 
 /** 応答する相手。autoなら、手元のモデルで答えるかをサーバーが判断する。 */
 export type ChatTarget = "auto" | "claude";
@@ -8,6 +8,8 @@ export type ChatTarget = "auto" | "claude";
 export type ChatInput = {
   sessionId: string;
   target: ChatTarget;
+  /** Claudeに扱わせるリポジトリ。会話で最初に指定したものだけが使われる。 */
+  repository?: CodeRepository;
   text: string;
   /** アップロード済みの添付。 */
   attachments: Attachment[];
@@ -33,6 +35,7 @@ export type ReplyStream = AsyncGenerator<ReplyUpdate>;
 export async function streamChat({
   sessionId,
   target,
+  repository,
   text,
   attachments,
   signal,
@@ -47,6 +50,7 @@ export async function streamChat({
     ...jsonBody("POST", {
       id: sessionId,
       target,
+      repository,
       messages: [{ role: "user", parts: [...files, ...(text ? [{ type: "text", text }] : [])] }],
     }),
     signal,

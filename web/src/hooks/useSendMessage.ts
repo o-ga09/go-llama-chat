@@ -8,7 +8,7 @@ import {
   streamChat,
   streamDelegation,
 } from "../api/chat";
-import type { Attachment, Message, Session } from "../api/sessions";
+import type { Attachment, CodeRepository, Message, Session } from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
 type ReplyInput = {
@@ -23,6 +23,7 @@ type ReplyInput = {
 type SendInput = {
   sessionId: string;
   target: ChatTarget;
+  repository?: CodeRepository;
   text: string;
   attachments: Attachment[];
 };
@@ -100,13 +101,13 @@ export function useSendMessage() {
     select: (mutation) => (mutation.state.variables as ReplyInput).sessionId,
   });
 
-  const send = ({ sessionId, target, text, attachments }: SendInput) => {
+  const send = ({ sessionId, text, attachments, ...options }: SendInput) => {
     const reply = newMessage("assistant", "");
     return mutateAsync({
       sessionId,
       replyId: reply.id,
       prepare: (messages) => [...messages, newMessage("user", text, attachments), reply],
-      open: (signal) => streamChat({ sessionId, target, text, attachments, signal }),
+      open: (signal) => streamChat({ sessionId, text, attachments, signal, ...options }),
     });
   };
 

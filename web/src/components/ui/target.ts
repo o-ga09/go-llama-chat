@@ -3,7 +3,7 @@ import { styled } from "./styled";
 
 export const TargetTrigger = styled(
   DropdownMenu.Trigger,
-  "mr-auto inline-flex min-h-9 min-w-0 items-center gap-2 rounded-full bg-bubble px-3 font-medium hover:bg-line data-[target=claude]:bg-remote-soft data-[target=claude]:text-remote pointer-coarse:min-h-11 [&>svg]:shrink-0",
+  "inline-flex min-h-9 shrink-0 items-center gap-2 rounded-full bg-bubble px-3 font-medium hover:bg-line data-[target=claude]:bg-remote-soft data-[target=claude]:text-remote pointer-coarse:min-h-11 [&>svg]:shrink-0",
 );
 
 export const TargetLabel = styled("span", "truncate");

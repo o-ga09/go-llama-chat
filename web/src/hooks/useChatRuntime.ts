@@ -7,7 +7,8 @@ import {
 import { useCallback, useRef, useState } from "react";
 import { attachmentUrl } from "../api/attachments";
 import type { ChatTarget, DelegationAnswer } from "../api/chat";
-import type { Message } from "../api/sessions";
+import { warmClaude } from "../api/claude";
+import type { CodeRepository, Message } from "../api/sessions";
 import { createAttachmentAdapter } from "../lib/attachmentAdapter";
 import { useSendMessage } from "./useSendMessage";
 import { useCreateSession, useSession } from "./useSessions";
@@ -56,6 +57,7 @@ export function useChatRuntime() {
   const upload = useUploadAttachments();
   const sendMessage = useSendMessage();
   const [target, setTarget] = useState<ChatTarget>("auto");
+  const [chosenRepository, setChosenRepository] = useState<CodeRepository>();
   const [attachmentError, setAttachmentError] = useState<Error>();
   const [attachmentAdapter] = useState(() =>
     createAttachmentAdapter((reason) => setAttachmentError(new Error(reason))),
@@ -82,6 +84,7 @@ export function useChatRuntime() {
   const selectSession = (id: string | undefined) => {
     setAttachmentError(undefined);
     setTarget("auto"); // 別の会話を、気づかないうちにClaudeへ送らないようにする
+    setChosenRepository(undefined);
     setSessionId(id);
   };
 
@@ -105,7 +108,9 @@ export function useChatRuntime() {
       unsentSessionId.current = undefined;
       setSessionId((current) => current ?? id);
       const text = textOf(message);
-      await sendMessage.send({ sessionId: id, target, text, attachments }).catch(() => {}); // 失敗はerrorとして表示する
+      await sendMessage
+        .send({ sessionId: id, target, repository: chosenRepository, text, attachments })
+        .catch(() => {}); // 失敗はerrorとして表示する
     },
     onCancel: async () => {
       if (sessionId) sendMessage.cancel(sessionId);
@@ -121,5 +126,27 @@ export function useChatRuntime() {
     if (sessionId) sendMessage.answerDelegation(sessionId, messageId, answer).catch(() => {}); // 失敗はerrorとして表示する
   };
 
-  return { runtime, sessionId, selectSession, target, setTarget, answerDelegation, error };
+  // 最初にClaudeに任せた後は、同じリポジトリを使い続ける。
+  const repositoryFixed = !!session.data?.messages.some((m) => m.delegation?.model);
+  const repository = repositoryFixed ? session.data?.repository : chosenRepository;
+
+  /** 起動には数秒かかるため、Claudeを使うと分かった時点で始めておく。失敗しても、送信したときに起動する。 */
+  const prepare = (nextTarget: ChatTarget, next: CodeRepository | undefined) => {
+    setTarget(nextTarget);
+    setChosenRepository(next);
+    if (nextTarget === "claude") warmClaude({ sessionId, repository: next }).catch(() => {});
+  };
+
+  return {
+    runtime,
+    sessionId,
+    selectSession,
+    target,
+    setTarget: (next: ChatTarget) => prepare(next, chosenRepository),
+    repository,
+    repositoryFixed,
+    setRepository: (next: CodeRepository | undefined) => prepare(target, next),
+    answerDelegation,
+    error,
+  };
 }

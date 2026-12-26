@@ -1,7 +1,14 @@
 import { Check, Pause, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { isReady, workspaceFileUrl } from "../api/claude";
-import type { Attachment, Delegation, DelegationFile, DelegationStep } from "../api/sessions";
+import type {
+  AccessRequest,
+  Attachment,
+  Delegation,
+  DelegationFile,
+  DelegationRepository,
+  DelegationStep,
+} from "../api/sessions";
 import {
   AccessHosts,
   AccessPanel,
@@ -40,7 +47,7 @@ import {
 } from "../components/ui/delegation";
 import { Alert } from "../components/ui/layout";
 import { useChatActions } from "../hooks/useChatActions";
-import { useAnswerAccess, useClaude, useSaveFiles } from "../hooks/useClaude";
+import { useAnswerAccess, useClaude, useImportRepository, useSaveFiles } from "../hooks/useClaude";
 import { useElapsed } from "../hooks/useElapsed";
 import { formatDuration } from "../lib/duration";
 import { formatFileSize } from "../lib/fileSize";
@@ -240,13 +247,23 @@ function stepIcon(status: DelegationStep["status"], waiting: boolean): ReactNode
   return <StepSpinner role="img" aria-label="実行中" />;
 }
 
-function AccessQuestion({ access }: { access: NonNullable<Delegation["access"]> }) {
+const accessTitle = ({ kind, label }: AccessRequest) => {
+  if (kind === "mcp") return `「${label}」のツールの使用を許可しますか？`;
+  if (kind === "github-write") return "GitHubへの書き込みを許可しますか？";
+  return `${label}への接続を許可しますか？`;
+};
+
+function AccessQuestion({ access }: { access: AccessRequest }) {
   const [remember, setRemember] = useState(false);
   const { mutate: answer, isPending, error } = useAnswerAccess();
   return (
-    <AccessPanel role="group" aria-label="接続の許可">
-      <AccessTitle>{access.label}への接続を許可しますか？</AccessTitle>
-      <AccessHosts>{access.hosts.join("、")}。返事があるまで作業は止まっています。</AccessHosts>
+    <AccessPanel role="group" aria-label="許可の確認">
+      <AccessTitle>{accessTitle(access)}</AccessTitle>
+      {access.detail && <StepCode>{access.detail}</StepCode>}
+      <AccessHosts>
+        {access.hosts.length > 0 && `${access.hosts.join("、")}。`}
+        返事があるまで作業は止まっています。
+      </AccessHosts>
       <CheckLabel>
         <input
           type="checkbox"
@@ -360,4 +377,41 @@ export function DelegationFiles({
 function fileNote({ size, savedPath, expired }: DelegationFile): string {
   if (savedPath) return savedPath;
   return expired ? "保存しなかったため、消えました" : formatFileSize(size);
+}
+
+type RepositoryProps = { messageId: string; repository: DelegationRepository };
+
+/** 作業したブランチと、手元への取り込み。 */
+export function RepositoryChanges({ messageId, repository }: RepositoryProps) {
+  const { sessionId = "" } = useChatActions();
+  const { mutate: importBranches, isPending, error } = useImportRepository();
+  const { name, branch, commits, uncommitted, importable, imported } = repository;
+  if (commits === 0 && uncommitted === 0) return null;
+  return (
+    <Card aria-label="リポジトリの変更">
+      <CardHeader>
+        <CardHeading>{name}</CardHeading>
+        {imported ? (
+          <SavedMark>
+            <Check size={16} /> 取り込み済み
+          </SavedMark>
+        ) : (
+          importable && (
+            <TextButton
+              disabled={isPending}
+              onClick={() => importBranches({ sessionId, messageId })}
+            >
+              手元に取り込む
+            </TextButton>
+          )
+        )}
+      </CardHeader>
+      <FilesFooter>
+        {branch} に{commits}件のコミット
+        {uncommitted > 0 && `、コミットしていない変更が${uncommitted}件`}
+        {imported && `。手元の ${imported.join("、")} に入れました`}
+      </FilesFooter>
+      {error && <Alert role="alert">{error.message}</Alert>}
+    </Card>
+  );
 }
