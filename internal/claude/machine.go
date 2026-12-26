@@ -39,16 +39,15 @@ type machine struct {
 
 // guest は、VMに見せるもの。
 type guest struct {
-	// workDir が空なら、作業場所も道具も渡さない。
-	workDir  string
-	repo     *shared
-	programs []linux.Program
+	workDir string
+	repo    *shared
 }
 
 // startMachine はVMを起動する。
 //
 // パソコンの負荷が高いと、VMのネットワークの準備が間に合わずに失敗することがあるため、一度だけやり直す。
 func (c *Client) startMachine(g *gate, guest guest) (*machine, error) {
+	c.loadLogin()
 	m, err := c.boot(g, guest)
 	if err == nil || errors.Is(err, ErrNotReady) {
 		return m, err
@@ -85,7 +84,6 @@ func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 		return nil, err
 	}
 	mounts := []linux.Mount{claudeMount, configMount}
-	workingDir := "/"
 	if guest.repo != nil {
 		repoMount, err := mount(guestRepoDir, guest.repo.sharedDir(), false)
 		if err != nil {
@@ -97,27 +95,25 @@ func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 		}
 		mounts = append(mounts, repoMount, inboxMount)
 	}
-	if guest.workDir != "" {
-		toolsMount, err := mount(guestToolsDir, c.env.toolsDir(), true)
-		if err != nil {
-			return nil, err
-		}
-		// 依存パッケージのキャッシュ。会話をまたいで使い、同じものを何度もダウンロードしないようにする。
-		cacheDir := filepath.Join(c.env.dir, "guest-cache")
-		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-			return nil, err
-		}
-		cacheMount, err := mount(guestCacheDir, cacheDir, false)
-		if err != nil {
-			return nil, err
-		}
-		mounts = append(mounts, toolsMount, cacheMount)
-		workMount, err := mount(guestWorkDir, guest.workDir, false)
-		if err != nil {
-			return nil, err
-		}
-		mounts, workingDir = append(mounts, workMount), guestWorkDir
+	toolsMount, err := mount(guestToolsDir, c.env.toolsDir(), true)
+	if err != nil {
+		return nil, err
 	}
+	// 依存パッケージのキャッシュ。会話をまたいで使い、同じものを何度もダウンロードしないようにする。
+	cacheDir := filepath.Join(c.env.dir, "guest-cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return nil, err
+	}
+	cacheMount, err := mount(guestCacheDir, cacheDir, false)
+	if err != nil {
+		return nil, err
+	}
+	mounts = append(mounts, toolsMount, cacheMount)
+	workMount, err := mount(guestWorkDir, guest.workDir, false)
+	if err != nil {
+		return nil, err
+	}
+	mounts = append(mounts, workMount)
 
 	network := &linux.Network{}
 	listener, err := network.Listen("tcp", proxyAddress)
@@ -147,14 +143,13 @@ func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 		cpu.JIT = linux.BasicBlockJIT // なければ、CPUを使う処理が10倍ほど遅くなる
 	}
 	m.Machine, err = linux.New(linux.Config{
-		Image:    image,
-		Mounts:   mounts,
-		Programs: guest.programs,
-		Network:  g.network(network),
-		Limits:   linux.Limits{MemoryBytes: memoryBytes},
-		CPU:      cpu,
+		Image:   image,
+		Mounts:  mounts,
+		Network: g.network(network),
+		Limits:  linux.Limits{MemoryBytes: memoryBytes},
+		CPU:     cpu,
 		Process: linux.ProcessConfig{
-			User: "root", WorkDir: workingDir,
+			User: "root", WorkDir: guestWorkDir,
 			Env: append([]string{
 				"HOME=/root",
 				"GOBIN=/usr/local/bin",
@@ -188,11 +183,9 @@ func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("start linux: %w", err)
 	}
-	if guest.workDir != "" {
-		res, err := m.Exec(g.ctx, "sh", "-c", setupScript(c.env.tools)+c.gitScript(g.ctx))
-		if err != nil || res.ExitCode != 0 {
-			return nil, errors.Join(fmt.Errorf("set up linux: exit code %d: %s", res.ExitCode, res.Stderr), err)
-		}
+	res, err := m.Exec(g.ctx, "sh", "-c", setupScript(c.env.tools)+c.gitScript(g.ctx))
+	if err != nil || res.ExitCode != 0 {
+		return nil, errors.Join(fmt.Errorf("set up linux: exit code %d: %s", res.ExitCode, res.Stderr), err)
 	}
 	return m, nil
 }
@@ -232,9 +225,4 @@ func (m *machine) Close() error {
 		m.err = errors.Join(errs...)
 	})
 	return m.err
-}
-
-// claudeOnlyGate は、Claude Code自身の通信だけを許す。ログインの操作に使う。
-func claudeOnlyGate(ctx context.Context) *gate {
-	return newGate(ctx, Settings{Mode: ModeManual})
 }

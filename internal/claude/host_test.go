@@ -70,7 +70,7 @@ func TestEnvironment_UsesHostClaude(t *testing.T) {
 	dir := t.TempDir()
 	host := filepath.Join(t.TempDir(), "claude.exe")
 	require.NoError(t, os.WriteFile(host, []byte("x"), 0o755))
-	e := newEnvironment(dir, host, nil)
+	e := newEnvironment(dir, host, "", nil)
 	t.Cleanup(func() { assert.NoError(t, e.close()) })
 	e.registry, e.convert = "http://127.0.0.1:0", convertTinyImage(t) // Claude Codeを取りに行けば失敗する
 	assert.Equal(t, EnvironmentStatus{State: EnvironmentEmpty, HostClaude: true}, e.status())
@@ -86,7 +86,11 @@ func TestEnvironment_UsesHostClaude(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "入っているファイルには手を加えないこと")
 
-	without := newEnvironment(dir, "", nil)
+	native, err := e.native()
+	require.NoError(t, err)
+	assert.Equal(t, host, native, "ログインにも、入っているものを使うこと")
+
+	without := newEnvironment(dir, "", "", nil)
 	t.Cleanup(func() { assert.NoError(t, without.close()) })
 	assert.Equal(t, EnvironmentEmpty, without.status().State, "入っていたものがなくなれば、ダウンロードが要ること")
 }

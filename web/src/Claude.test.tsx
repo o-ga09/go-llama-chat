@@ -363,7 +363,13 @@ describe("Claudeへの委任", () => {
 });
 
 describe("Claudeの設定", () => {
-  const tab = { closed: false, opener: {}, location: { href: "" }, close: vi.fn() };
+  const tab = {
+    closed: false,
+    opener: {},
+    location: { href: "" },
+    document: { body: { textContent: "" } },
+    close: vi.fn(),
+  };
   beforeEach(() => {
     vi.stubGlobal(
       "open",
@@ -412,6 +418,49 @@ describe("Claudeの設定", () => {
     // 認証が終わると、画面を操作しなくても反映される。
     claude.account = readyClaude().account;
     expect(await screen.findByText("user@example.com、max", {}, { timeout: 3000 })).toBeVisible();
+  });
+
+  it("ブラウザが別のパソコンにあるときは、表示されたコードを貼り付けてログインする", async () => {
+    const claude = { ...readyClaude(), account: { loggedIn: false } };
+    const api = await renderApp({ claude, remoteLogin: true });
+    await openSettings();
+    await userEvent.click(await button("Claudeにログイン"));
+    const code = await screen.findByRole("textbox", { name: "ログインのコード" });
+    expect(screen.getByRole("link", { name: "開かないときはこちら" })).toHaveAttribute(
+      "href",
+      "https://claude.com/mock-login?1",
+    );
+    expect(await button("ログインを完了")).toBeDisabled();
+
+    await userEvent.type(code, "abc");
+    await userEvent.click(await button("ログインを完了"));
+    expect(await screen.findByText(/すべてコピーしてください/)).toBeVisible();
+    await userEvent.type(code, "#state{Enter}");
+
+    expect(await screen.findByText("user@example.com、max")).toBeVisible();
+    expect(api.loginCode).toBe("abc#state");
+    expect(screen.queryByText(/すべてコピーしてください/)).not.toBeInTheDocument();
+  });
+
+  it("コードが認められなければ、理由を見せて最初からやり直せる", async () => {
+    const claude = { ...readyClaude(), account: { loggedIn: false } };
+    await renderApp({ claude, remoteLogin: true });
+    await openSettings();
+    await userEvent.click(await button("Claudeにログイン"));
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "ログインのコード" }),
+      "wrong#state{Enter}",
+    );
+
+    expect(await screen.findByText(/ログインできませんでした/)).toBeVisible();
+    await userEvent.click(await button("Claudeにログイン"));
+    const code = await screen.findByRole("textbox", { name: "ログインのコード" });
+    expect(screen.queryByText(/ログインできませんでした/)).not.toBeInTheDocument();
+    await userEvent.type(code, "old");
+    await userEvent.click(await button("やり直す"));
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "ログインのコード" })).toHaveValue(""),
+    );
   });
 
   it("Claude Codeが入っていれば、Linuxだけをダウンロードする", async () => {

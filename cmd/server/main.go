@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -29,6 +30,8 @@ const (
 	vaultEnv          = "GO_LLAMA_CHAT_VAULT"
 	googleClientIDEnv = "GO_LLAMA_CHAT_GOOGLE_CLIENT_ID"
 	repoStoreEnv      = "GO_LLAMA_CHAT_REPO_STORE"
+	claudeStoreEnv    = "GO_LLAMA_CHAT_CLAUDE_STORE"
+	remoteLoginEnv    = "GO_LLAMA_CHAT_REMOTE_LOGIN"
 	shutdownTimeout   = 5 * time.Second
 )
 
@@ -39,8 +42,19 @@ func main() {
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
 	repoStore := flag.String("repo-store", os.Getenv(repoStoreEnv),
 		"directory (e.g. a mounted bucket) that keeps GitHub repositories across restarts (env: "+repoStoreEnv+")")
+	claudeStore := flag.String("claude-store", os.Getenv(claudeStoreEnv),
+		"directory (e.g. a mounted bucket) that keeps the Claude login and the settings saved by -save-claude-settings (env: "+claudeStoreEnv+")")
+	remoteLoginDefault, err := strconv.ParseBool(cmp.Or(os.Getenv(remoteLoginEnv), "false"))
+	if err != nil {
+		slog.Error("invalid "+remoteLoginEnv, "error", err)
+		os.Exit(2)
+	}
+	remoteLogin := flag.Bool("remote-login", remoteLoginDefault,
+		"log in to Claude by pasting a code, for when the browser runs on another computer (env: "+remoteLoginEnv+")")
 	prepareClaude := flag.Bool("prepare-claude", false,
 		"download what delegating to Claude needs, then exit (for building container images)")
+	saveSettings := flag.Bool("save-claude-settings", false,
+		"save your Claude Code settings (~/.claude) to -claude-store, then exit")
 	llmConfig := config.BindLLM(flag.CommandLine)
 	flag.Parse()
 	if *prepareClaude {
@@ -50,8 +64,20 @@ func main() {
 		}
 		return
 	}
+	if *saveSettings {
+		if err := saveClaudeSettings(*claudeStore); err != nil {
+			slog.Error("save claude settings", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 
-	if err := run(*addr, *vault, *googleClientID, *repoStore, llmConfig); err != nil {
+	claudeConfig, err := claude.DefaultConfig(*vault)
+	if err == nil {
+		claudeConfig.RepoStore, claudeConfig.Store, claudeConfig.RemoteLogin = *repoStore, *claudeStore, *remoteLogin
+		err = run(*addr, *vault, *googleClientID, claudeConfig, llmConfig)
+	}
+	if err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
@@ -68,7 +94,19 @@ func prepare() error {
 	return claude.PrepareEnvironment(ctx, cfg)
 }
 
-func run(addr, vault, googleClientID, repoStore string, llmConfig *config.Loader) (err error) {
+func saveClaudeSettings(store string) error {
+	if store == "" {
+		return fmt.Errorf("where to save is required: set -claude-store or %s", claudeStoreEnv)
+	}
+	cfg, err := claude.DefaultConfig("")
+	if err != nil {
+		return err
+	}
+	cfg.Store = store
+	return claude.SaveHome(cfg)
+}
+
+func run(addr, vault, googleClientID string, claudeConfig claude.Config, llmConfig *config.Loader) (err error) {
 	if vault == "" {
 		return fmt.Errorf("vault directory is required: set -vault or %s", vaultEnv)
 	}
@@ -96,11 +134,6 @@ func run(addr, vault, googleClientID, repoStore string, llmConfig *config.Loader
 		generator = engine
 	}
 
-	claudeConfig, err := claude.DefaultConfig(vault)
-	if err != nil {
-		return err
-	}
-	claudeConfig.RepoStore = repoStore
 	delegate, err := claude.New(claudeConfig)
 	if err != nil {
 		return err

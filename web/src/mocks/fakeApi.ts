@@ -157,6 +157,8 @@ type Options = {
   onDelegate?: (reply: FakeReply, claude: Claude) => void;
   delegations?: DelegationLogEntry[];
   repositories?: LocalRepository[];
+  /** ブラウザが別のパソコンにあるときのログイン。コードの貼り付けを待つ。 */
+  remoteLogin?: boolean;
 };
 
 type ChatPart =
@@ -185,11 +187,13 @@ export class FakeApi {
   answer?: DelegationAnswer;
   accessAnswer?: { allow: boolean; remember: boolean };
   loginMethod?: LoginMethod;
+  loginCode?: string;
   readonly delegations: DelegationLogEntry[];
   /** 先に起動するように頼まれた内容。 */
   readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
   private readonly model: string;
   private readonly repositories: LocalRepository[];
+  private readonly remoteLogin: boolean;
   private readonly onChat: Options["onChat"];
   private readonly onDelegate: Options["onDelegate"];
   private readonly googleClientId: string;
@@ -197,6 +201,7 @@ export class FakeApi {
   private google?: GoogleAccount;
   private readonly files = new Map<string, { content: ArrayBuffer; mediaType: string }>();
   private uploadCount = 0;
+  private loginCount = 0;
 
   constructor(options: Options = {}) {
     const {
@@ -212,6 +217,7 @@ export class FakeApi {
     this.claude = claude;
     this.delegations = delegations;
     this.repositories = options.repositories ?? [];
+    this.remoteLogin = options.remoteLogin ?? false;
     this.googleClientId = googleClientId;
   }
 
@@ -390,8 +396,30 @@ export class FakeApi {
       }),
       http.post<never, { method: LoginMethod }>("/api/claude/login", async ({ request }) => {
         this.loginMethod = (await request.json()).method;
-        void simulateLogin(this.claude);
-        return HttpResponse.json({ url: "https://claude.com/mock-login" });
+        this.loginCount++;
+        if (this.remoteLogin) {
+          this.claude.account = { loggedIn: false, pending: true, needsCode: true };
+        } else {
+          void simulateLogin(this.claude);
+        }
+        const url = "https://claude.com/mock-login";
+        return HttpResponse.json({ url: this.remoteLogin ? `${url}?${this.loginCount}` : url });
+      }),
+      http.post<never, { code: string }>("/api/claude/login/code", async ({ request }) => {
+        const { code } = await request.json();
+        if (!/^[^\s#]+#[^\s#]+$/.test(code)) {
+          const error =
+            "コードが途中で切れています。「#」の後ろも含めて、すべてコピーしてください。";
+          return HttpResponse.json({ error }, { status: 400 });
+        }
+        if (code.startsWith("wrong")) {
+          this.claude.account = { loggedIn: false };
+          const error = "ログインできませんでした。もう一度ログインしてください。";
+          return HttpResponse.json({ error }, { status: 422 });
+        }
+        this.loginCode = code;
+        this.claude.account = readyClaude().account;
+        return HttpResponse.json(this.claude);
       }),
       http.delete("/api/claude/login", () => {
         this.claude.account = { loggedIn: false };

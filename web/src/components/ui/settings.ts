@@ -61,6 +61,14 @@ export const SettingText = styled("div", "min-w-0 flex-[1_1_15rem] space-y-0.5")
 
 export const SettingTitle = styled("h3", "font-semibold");
 
+/** 説明の下に、幅いっぱいに置く入力欄とボタン。 */
+export const CodeForm = styled("form", "flex w-full flex-wrap gap-2");
+
+export const CodeInput = styled(
+  "input",
+  "min-h-11 min-w-0 flex-[1_1_12rem] rounded-[10px] border border-line bg-canvas px-3 font-mono outline-none placeholder:font-sans placeholder:text-muted focus:border-accent",
+);
+
 export const DownloadProgress = styled("progress", "h-2 w-32 accent-accent");
 
 export const ModeOptions = styled(RadioGroup.Root, "flex flex-col");

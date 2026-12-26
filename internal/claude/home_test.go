@@ -68,7 +68,7 @@ func TestSyncHome(t *testing.T) {
 	require.NoError(t, os.Symlink(home, filepath.Join(home, "skills/loop")))
 	writeFiles(t, target, map[string]string{".credentials.json": "login", "projects/keep.jsonl": "x", "skills/removed/SKILL.md": "old"})
 
-	require.NoError(t, syncHome(home, target))
+	require.NoError(t, syncHome(home, target, false))
 
 	assert.Subset(t, listFiles(t, target), []string{
 		".credentials.json", "projects/keep.jsonl", // 作業環境のログインと会話には触れない
@@ -95,13 +95,13 @@ func TestSyncHome(t *testing.T) {
 	// 変えたものと消したものだけが反映される。
 	require.NoError(t, os.RemoveAll(filepath.Join(home, "skills/local")))
 	writeFiles(t, dotfiles, map[string]string{"skills/linked/SKILL.md": "updated"})
-	require.NoError(t, syncHome(home, target))
+	require.NoError(t, syncHome(home, target, false))
 	assert.NoDirExists(t, filepath.Join(target, "skills/local"))
 	updated, err := os.ReadFile(filepath.Join(target, "skills/linked/SKILL.md"))
 	require.NoError(t, err)
 	assert.Equal(t, "updated", string(updated))
 
-	require.NoError(t, syncHome(filepath.Join(home, "none"), target), "普段の設定がなくても動くこと")
+	require.NoError(t, syncHome(filepath.Join(home, "none"), target, false), "普段の設定がなくても動くこと")
 }
 
 func TestDownloadTools(t *testing.T) {

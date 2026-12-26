@@ -115,10 +115,7 @@ func (c *Client) start(ctx context.Context, workDir, treeKey string, repository 
 }
 
 func (c *Client) launch(guest guest, settings Settings) (*live, error) {
-	// 一部を写せなくても、作業はできる。
-	if err := syncHome(c.userDir, c.configDir); err != nil {
-		slog.Warn("copy claude settings", "error", err)
-	}
+	c.syncUserSettings()
 	ctx, cancel := context.WithCancel(context.Background())
 	g := newGate(ctx, settings)
 	g.dial, g.trusted, g.github = c.dial, pluginHosts(c.configDir), c.github
@@ -147,6 +144,7 @@ func (c *Client) assign(sessionID string, l *live) error {
 
 // release は占有を終える。環境が使えなければ捨て、使えれば次の発言に備えて残す。
 func (c *Client) release(sessionID string, l *live) {
+	c.saveLogin()
 	c.mu.Lock()
 	delete(c.running, sessionID)
 	var unused []*live

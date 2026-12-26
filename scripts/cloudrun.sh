@@ -2,13 +2,14 @@
 # Cloud Runで、自分だけが開けるサービスとして動かす。
 #
 #   export PROJECT_ID=<GCPプロジェクト>
-#   ./scripts/cloudrun.sh setup    レジストリとサービスアカウントを作る（最初に1回だけ）
+#   ./scripts/cloudrun.sh setup    レジストリ、サービスアカウント、保存先を作る（最初に1回だけ）
 #   gh auth token | ./scripts/cloudrun.sh token
 #                                  GitHubのトークンをSecret Managerに保存する（任意）
+#   ./scripts/cloudrun.sh settings 普段のClaude Codeの設定を送る（任意。変えたらもう一度）
 #   ./scripts/cloudrun.sh build    イメージを手元で作る（GCPには触らない）
 #   ./scripts/cloudrun.sh deploy   イメージを作って送り、サービスを更新する
 #   ./scripts/cloudrun.sh open     このパソコンの http://127.0.0.1:8080 で開けるようにする
-#   ./scripts/cloudrun.sh clean    setup、token、deploy で作ったものを消す
+#   ./scripts/cloudrun.sh clean    作ったものを、Claudeのログイン情報も含めてすべて消す
 #
 # 東京以外で動かすなら、REGION も指定する。APIの有効化など、プロジェクト全体の設定は変えない。
 set -euo pipefail
@@ -26,6 +27,7 @@ need_project() {
   [ -n "${PROJECT_ID:-}" ] || die "PROJECT_ID を指定してください"
   IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/$NAME/server:latest
   ACCOUNT=$NAME@$PROJECT_ID.iam.gserviceaccount.com
+  BUCKET=gs://$PROJECT_ID-$NAME
 }
 need_apis() {
   local enabled api
@@ -54,13 +56,19 @@ build() {
 
 setup() {
   need_project
-  need_apis run artifactregistry iam
-  say "非公開のレジストリとサービスアカウント"
+  need_apis run artifactregistry iam storage
+  say "非公開のレジストリ、サービスアカウント、保存先"
   gc artifacts repositories describe "$NAME" --location "$REGION" > /dev/null 2>&1 ||
     gc artifacts repositories create "$NAME" --location "$REGION" --repository-format docker
   # プロジェクトの権限は何も付けない。使ってよいものだけを、token のように1つずつ許可する。
   gc iam service-accounts describe "$ACCOUNT" > /dev/null 2>&1 ||
     gc iam service-accounts create "$NAME" --display-name "$NAME"
+  # Claudeのログイン情報を置くため、公開できないようにし、消したものや古いものも残さない。
+  gc storage buckets describe "$BUCKET" > /dev/null 2>&1 ||
+    gc storage buckets create "$BUCKET" --location "$REGION" --uniform-bucket-level-access \
+      --public-access-prevention --soft-delete-duration=0
+  retry gc storage buckets add-iam-policy-binding "$BUCKET" --member "serviceAccount:$ACCOUNT" \
+    --role roles/storage.objectUser > /dev/null
 }
 
 token() {
@@ -78,8 +86,28 @@ token() {
   say "次の deploy から使います"
 }
 
+settings() {
+  need_project
+  need_bucket
+  [ -f web/dist/index.html ] || die "先に画面をビルドしてください: (cd web && pnpm install && pnpm build)"
+  local tmp
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064 # 関数を抜けると tmp は見えなくなるため、ここで展開しておく
+  trap "rm -r '$tmp'" EXIT
+  say "普段のClaude Codeの設定をまとめる"
+  go run ./cmd/server -save-claude-settings -claude-store "$tmp"
+  say "送る"
+  gc storage cp "$tmp/settings.tar.gz" "$BUCKET/claude/settings.tar.gz"
+  say "次に作業環境を起動したときから使います"
+}
+
+need_bucket() {
+  gc storage buckets describe "$BUCKET" > /dev/null 2>&1 || die "保存先がありません。もう一度実行してください: $0 setup"
+}
+
 deploy() {
   need_project
+  need_bucket
   build
   say "イメージを送る（初回は1GBほど）"
   docker tag "$LOCAL_IMAGE" "$IMAGE"
@@ -90,6 +118,9 @@ deploy() {
   say "サービスを更新する（非公開）"
   # 会話の排他制御がプロセスの中にあるため、2台以上では動かさない。
   retry gc run deploy "$NAME" --region "$REGION" --image "$IMAGE" \
+    --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
+    --add-volume-mount volume=store,mount-path=/store \
+    --update-env-vars GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude \
     --cpu 1 --memory 1Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
     --service-account "$ACCOUNT" --no-allow-unauthenticated "$secrets"
 
@@ -109,10 +140,11 @@ clean() {
   gc run services delete "$NAME" --region "$REGION" || true
   gc artifacts repositories delete "$NAME" --location "$REGION" || true
   gc secrets delete "$SECRET" || true
+  gc storage rm --recursive "$BUCKET" || true
   gc iam service-accounts delete "$ACCOUNT" || true
 }
 
 case "${1:-}" in
-setup | token | build | deploy | open | clean) "$1" ;;
-*) sed -n '2,15s/^# \{0,1\}//p' "scripts/$(basename "$0")"; exit 2 ;;
+setup | token | settings | build | deploy | open | clean) "$1" ;;
+*) sed -n '2,16s/^# \{0,1\}//p' "scripts/$(basename "$0")"; exit 2 ;;
 esac
