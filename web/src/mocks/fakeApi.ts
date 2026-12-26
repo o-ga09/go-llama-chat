@@ -1,6 +1,6 @@
 import { http, HttpResponse } from "msw/http";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
-import type { Message, Session } from "../api/sessions";
+import type { Attachment, Message, Session } from "../api/sessions";
 
 const now = () => new Date().toISOString();
 
@@ -32,9 +32,16 @@ export function sessionOf(
   };
 }
 
-function append(session: Session, role: Message["role"], content: string) {
+function append(
+  session: Session,
+  role: Message["role"],
+  content: string,
+  attachments: Attachment[] = [],
+) {
   const { id, messages } = session;
-  session.messages = [...messages, newMessage(`${id}-m${messages.length}`, role, content)];
+  const message = newMessage(`${id}-m${messages.length}`, role, content);
+  if (attachments.length > 0) message.attachments = attachments;
+  session.messages = [...messages, message];
   session.updatedAt = now();
 }
 
@@ -93,7 +100,11 @@ type Options = {
   onChat?: (reply: FakeReply, prompt: string) => void;
 };
 
-type ChatRequest = { id: string; messages: { parts: { text: string }[] }[] };
+type ChatPart =
+  | { type: "text"; text: string }
+  | { type: "file"; mediaType: string; filename: string; url: string };
+
+type ChatRequest = { id: string; messages: { parts: ChatPart[] }[] };
 
 const notFound = () => HttpResponse.json({ error: "session not found" }, { status: 404 });
 
@@ -106,6 +117,8 @@ export class FakeApi {
   private readonly googleClientId: string;
   private readonly icons: Record<IconOwner, string> = { user: "", agent: "" };
   private google?: GoogleAccount;
+  private readonly files = new Map<string, { content: ArrayBuffer; mediaType: string }>();
+  private uploadCount = 0;
 
   constructor({ sessions = [], googleClientId = "", onChat }: Options = {}) {
     this.sessions = sessions;
@@ -165,13 +178,38 @@ export class FakeApi {
           return HttpResponse.json(session);
         },
       ),
+      http.post<{ id: string }>("/api/sessions/:id/attachments", async ({ params, request }) => {
+        if (!this.find(params.id)) return notFound();
+        const extension = /\.[a-z0-9]+$/i.exec(new URL(request.url).searchParams.get("name")!);
+        const id = `file${++this.uploadCount}${extension?.[0].toLowerCase() ?? ""}`;
+        const mediaType = request.headers.get("Content-Type") ?? "";
+        this.files.set(id, { content: await request.arrayBuffer(), mediaType });
+        return HttpResponse.json({ id }, { status: 201 });
+      }),
+      http.get<{ attachmentId: string }>(
+        "/api/sessions/:id/attachments/:attachmentId",
+        ({ params }) => {
+          const file = this.files.get(params.attachmentId);
+          return file
+            ? new HttpResponse(file.content, { headers: { "Content-Type": file.mediaType } })
+            : HttpResponse.json({ error: "attachment not found" }, { status: 404 });
+        },
+      ),
       http.post<never, ChatRequest>("/api/chat", async ({ request }) => {
         const { id, messages } = await request.json();
         const session = this.find(id);
         if (!session) return notFound();
-        const prompt = messages[0]!.parts[0]!.text;
-        if (session.messages.length === 0) session.title = prompt.trim().split("\n")[0]!;
-        append(session, "user", prompt);
+        const { parts } = messages[0]!;
+        const prompt = parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+        const attachments = parts.flatMap((part) =>
+          part.type === "file"
+            ? { id: part.url.split("/").at(-1)!, name: part.filename, mediaType: part.mediaType }
+            : [],
+        );
+        if (session.messages.length === 0) {
+          session.title = prompt.trim().split("\n")[0] || attachments[0]!.name;
+        }
+        append(session, "user", prompt, attachments);
         const reply = new FakeReply(session);
         this.reply = reply;
         this.onChat?.(reply, prompt);

@@ -71,6 +71,7 @@ func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err erro
 		Addr: addr,
 		Handler: server.New(server.Config{
 			Sessions:       sessions,
+			Attachments:    session.NewVaultAttachmentStore(vault),
 			Profiles:       profile.NewVaultRepository(vault),
 			Generator:      engine,
 			Static:         web.Dist(),

@@ -58,4 +58,20 @@ func TestSession_Append(t *testing.T) {
 		s.Append(session.RoleUser, "次", baseTime)
 		assert.Equal(t, "最初", s.Title)
 	})
+
+	t.Run("正常系: 添付だけの発言では、最初のファイル名がタイトルになる", func(t *testing.T) {
+		s := session.New(baseTime)
+		attachments := []session.Attachment{{ID: "1", Name: "猫.png", MediaType: "image/png"}, {ID: "2", Name: "b.pdf"}}
+
+		m := s.Append(session.RoleUser, "", baseTime, attachments...)
+
+		assert.Equal(t, "猫.png", s.Title)
+		assert.Equal(t, attachments, m.Attachments)
+	})
+
+	t.Run("正常系: 本文があれば、添付より本文をタイトルに優先する", func(t *testing.T) {
+		s := session.New(baseTime)
+		s.Append(session.RoleUser, "この写真は？", baseTime, session.Attachment{ID: "1", Name: "猫.png"})
+		assert.Equal(t, "この写真は？", s.Title)
+	})
 }

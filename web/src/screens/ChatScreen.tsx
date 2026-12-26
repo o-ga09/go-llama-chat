@@ -1,6 +1,6 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { PanelLeft } from "lucide-react";
-import { useState } from "react";
+import { type DragEvent, useState } from "react";
 import {
   Alert,
   AppShell,
@@ -16,6 +16,13 @@ import { NewThread, Thread } from "./Thread";
 
 const isWide = () => window.matchMedia("(min-width: 48rem)").matches;
 
+/** 入力欄の外にファイルを落としたとき、ブラウザがそのファイルを開いて会話から離れるのを防ぐ。 */
+function rejectFileDrop(event: DragEvent) {
+  if (event.defaultPrevented || !event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "none";
+}
+
 export function ChatScreen() {
   const [sidebarOpen, setSidebarOpen] = useState(isWide);
   const sessionList = useSessionList();
@@ -28,7 +35,7 @@ export function ChatScreen() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <AppShell>
+      <AppShell onDragOver={rejectFileDrop}>
         {sidebarOpen && (
           <Sidebar
             sessions={sessions}

@@ -1,5 +1,6 @@
 import { AuiIf } from "@assistant-ui/react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { AttachButton, AttachmentDropzone, DropGuide } from "../components/ui/attachments";
 import {
   ComposerInput,
   ComposerRoot,
@@ -12,6 +13,7 @@ import {
   StopButton,
 } from "../components/ui/composer";
 import { useModel } from "../hooks/useSessions";
+import { DraftAttachments } from "./Attachments";
 
 const modifierKey = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl";
 
@@ -19,29 +21,39 @@ export function Composer({ placeholder }: { placeholder: string }) {
   const model = useModel();
   return (
     <>
-      <ComposerRoot>
-        <ComposerInput
-          aria-label="メッセージ"
-          placeholder={placeholder}
-          submitMode="ctrlEnter"
-          minRows={2}
-          maxRows={10}
-          autoFocus
-        />
-        <ComposerToolbar>
-          <ModelName>{model.data?.name}</ModelName>
-          <AuiIf condition={(s) => !s.thread.isRunning}>
-            <SendButton aria-label="送信">
-              <ArrowUp size={16} />
-            </SendButton>
-          </AuiIf>
-          <AuiIf condition={(s) => s.thread.isRunning}>
-            <StopButton aria-label="停止">
-              <Square size={12} fill="currentColor" />
-            </StopButton>
-          </AuiIf>
-        </ComposerToolbar>
-      </ComposerRoot>
+      <AttachmentDropzone>
+        <ComposerRoot>
+          <DraftAttachments />
+          <ComposerInput
+            aria-label="メッセージ"
+            placeholder={placeholder}
+            submitMode="ctrlEnter"
+            minRows={2}
+            maxRows={10}
+            autoFocus
+          />
+          <ComposerToolbar>
+            <AttachButton aria-label="ファイルを添付" title="ファイルを添付">
+              <Paperclip size={16} />
+            </AttachButton>
+            <ModelName>{model.data?.name}</ModelName>
+            <AuiIf condition={(s) => !s.thread.isRunning}>
+              <SendButton aria-label="送信">
+                <ArrowUp size={16} />
+              </SendButton>
+            </AuiIf>
+            <AuiIf condition={(s) => s.thread.isRunning}>
+              <StopButton aria-label="停止">
+                <Square size={12} fill="currentColor" />
+              </StopButton>
+            </AuiIf>
+          </ComposerToolbar>
+        </ComposerRoot>
+        <DropGuide>
+          <Paperclip size={20} />
+          ここにドロップして添付
+        </DropGuide>
+      </AttachmentDropzone>
       <ShortcutHint>
         <Shortcut>
           <Key>Enter</Key> で改行

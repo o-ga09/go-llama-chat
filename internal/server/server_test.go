@@ -63,7 +63,8 @@ func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	require.NoError(t, err)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
 	srv := httptest.NewServer(server.New(server.Config{
-		Sessions: repo, Profiles: profile.NewVaultRepository(vault), Generator: gen, Static: static, GoogleClientID: "client-id",
+		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewVaultRepository(vault),
+		Generator: gen, Static: static, GoogleClientID: "client-id",
 	}))
 	t.Cleanup(srv.Close)
 	return fixture{repo: repo, gen: gen, url: srv.URL}

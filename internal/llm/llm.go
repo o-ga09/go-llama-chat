@@ -272,7 +272,24 @@ func (e *Engine) render(messages []session.Message) (string, error) {
 		turns = append(turns, llama.Message{Role: "system", Content: e.cfg.SystemPrompt})
 	}
 	for _, m := range messages {
-		turns = append(turns, llama.Message{Role: string(m.Role), Content: m.Content})
+		turns = append(turns, llama.Message{Role: string(m.Role), Content: contentOf(m)})
 	}
 	return e.model.ApplyChatTemplate(turns, e.cfg.ChatTemplate, true)
+}
+
+// contentOf はモデルに渡す本文を作る。
+// エンジンはテキストしか受け取れないため、添付はファイル名だけを伝え、中身を読んだふりをさせない。
+func contentOf(m session.Message) string {
+	if len(m.Attachments) == 0 {
+		return m.Content
+	}
+	names := make([]string, 0, len(m.Attachments))
+	for _, a := range m.Attachments {
+		names = append(names, a.Name)
+	}
+	note := "（添付ファイル: " + strings.Join(names, "、") + "。中身は読み取れません）"
+	if strings.TrimSpace(m.Content) == "" {
+		return note
+	}
+	return note + "\n\n" + m.Content
 }

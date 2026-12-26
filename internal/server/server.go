@@ -28,9 +28,10 @@ type Generator interface {
 
 // Config はサーバーが使う依存と設定。
 type Config struct {
-	Sessions  session.Repository
-	Profiles  profile.Repository
-	Generator Generator
+	Sessions    session.Repository
+	Attachments session.AttachmentStore
+	Profiles    profile.Repository
+	Generator   Generator
 	// Static はビルド済みUI（index.htmlを含む）のルート。
 	Static fs.FS
 	// GoogleClientID を設定すると、画面からGoogleアカウントの名前とアイコンを取り込める。
@@ -51,6 +52,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/sessions", s.createSession)
 	mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.updateSession)
+	mux.HandleFunc("POST /api/sessions/{id}/attachments", s.uploadAttachment)
+	mux.HandleFunc("GET /api/sessions/{id}/attachments/{attachmentID}", s.getAttachment)
 	mux.HandleFunc("POST /api/chat", s.chat)
 	mux.HandleFunc("GET /api/profile", s.getProfile)
 	mux.HandleFunc("PUT /api/profile/icons/{owner}", s.putIcon)

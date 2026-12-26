@@ -30,7 +30,12 @@ async function collect(stream: AsyncIterable<string>) {
   return deltas;
 }
 
-const input = { sessionId: "s1", text: "やあ", signal: new AbortController().signal };
+const input = {
+  sessionId: "s1",
+  text: "やあ",
+  attachments: [],
+  signal: new AbortController().signal,
+};
 
 const sse =
   'data: {"type":"start"}\n\ndata: {"type":"text-start","id":"text"}\n\n' +
@@ -46,6 +51,25 @@ describe("streamChat", () => {
 
     expect(requests).toEqual([
       { id: "s1", messages: [{ role: "user", parts: [{ type: "text", text: "やあ" }] }] },
+    ]);
+  });
+
+  it("添付はfileパートとして、本文より前に送る", async () => {
+    const requests = respondWith([encoder.encode(sse)]);
+    const attachments = [{ id: "0a.png", name: "猫.png", mediaType: "image/png" }];
+
+    await collect(await streamChat({ ...input, attachments }));
+    await collect(await streamChat({ ...input, attachments, text: "" }));
+
+    const file = {
+      type: "file",
+      mediaType: "image/png",
+      filename: "猫.png",
+      url: "/api/sessions/s1/attachments/0a.png",
+    };
+    expect(requests).toEqual([
+      { id: "s1", messages: [{ role: "user", parts: [file, { type: "text", text: "やあ" }] }] },
+      { id: "s1", messages: [{ role: "user", parts: [file] }] },
     ]);
   });
 

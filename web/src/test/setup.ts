@@ -1,3 +1,4 @@
+import { File } from "node:buffer";
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
@@ -31,7 +32,11 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
+// jsdomのFileをfetchの本文にすると、Vitestが中身を取り出せずに失敗する。
+vi.stubGlobal("File", File);
 Element.prototype.scrollTo = () => {};
+URL.createObjectURL = () => "blob:test";
+URL.revokeObjectURL = () => {};
 HTMLDialogElement.prototype.showModal = function () {
   this.open = true;
 };

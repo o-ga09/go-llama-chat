@@ -34,6 +34,8 @@ type Message struct {
 	Role      Role      `json:"role"`
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Attachments があれば、Contentは空のことがある。
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // Summary は一覧表示に使う、発言本文を除いたセッション情報。
@@ -78,14 +80,30 @@ func New(now time.Time) *Session {
 }
 
 // Append は発言を末尾に追加する。最初のユーザー発言はタイトルにもなる。
-func (s *Session) Append(role Role, content string, now time.Time) Message {
+func (s *Session) Append(role Role, content string, now time.Time, attachments ...Attachment) Message {
 	if len(s.Messages) == 0 && role == RoleUser {
-		s.Title = titleFrom(content)
+		titleSource := content
+		if strings.TrimSpace(content) == "" && len(attachments) > 0 {
+			titleSource = attachments[0].Name
+		}
+		s.Title = titleFrom(titleSource)
 	}
-	m := Message{ID: "msg-" + randomHex(8), Role: role, Content: content, CreatedAt: now}
+	m := Message{ID: "msg-" + randomHex(8), Role: role, Content: content, CreatedAt: now, Attachments: attachments}
 	s.Messages = append(s.Messages, m)
 	s.UpdatedAt = now
 	return m
+}
+
+// Attachment は、いずれかの発言に含まれる添付を探す。
+func (s *Session) Attachment(id string) (Attachment, bool) {
+	for _, m := range s.Messages {
+		for _, a := range m.Attachments {
+			if a.ID == id {
+				return a, true
+			}
+		}
+	}
+	return Attachment{}, false
 }
 
 func titleFrom(content string) string {
