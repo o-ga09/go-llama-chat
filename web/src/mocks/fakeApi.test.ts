@@ -13,8 +13,8 @@ function start(api: FakeApi) {
 
 async function chat(sessionId: string, text: string, signal = new AbortController().signal) {
   let reply = "";
-  for await (const delta of await streamChat({ sessionId, text, attachments: [], signal }))
-    reply += delta;
+  const updates = await streamChat({ sessionId, target: "auto", text, attachments: [], signal });
+  for await (const update of updates) if ("delta" in update) reply += update.delta;
   return reply;
 }
 
@@ -47,6 +47,7 @@ describe("FakeApi", () => {
     const controller = new AbortController();
     const deltas = await streamChat({
       sessionId: "s1",
+      target: "auto",
       text: "やあ",
       attachments: [],
       signal: controller.signal,

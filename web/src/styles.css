@@ -12,6 +12,10 @@
   --color-muted: #5f6d75;
   --color-accent: #0b74c4;
   --color-accent-soft: #e2f0fb;
+  /* Claudeなど、このパソコンの外に送ることを示す色。 */
+  --color-remote: #9a4f12;
+  --color-remote-soft: #fdf0e3;
+  --color-remote-line: #efd3b8;
   --color-danger: #b3261e;
   --color-danger-soft: #fdecea;
 }
@@ -43,6 +47,9 @@
 
     & > * + * {
       @apply mt-3;
+    }
+    & p {
+      @apply text-pretty;
     }
     & :is(h1, h2, h3, h4) {
       @apply mt-6 font-semibold first:mt-0;

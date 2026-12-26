@@ -1,6 +1,17 @@
 import { http, HttpResponse } from "msw/http";
+import type { ChatTarget, DelegationAnswer } from "../api/chat";
+import {
+  type Claude,
+  type ClaudeSettings,
+  type DelegationLogEntry,
+  type HostGroup,
+  isReady,
+  type LocalRepository,
+  type LoginMethod,
+} from "../api/claude";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
-import type { Attachment, Message, Session } from "../api/sessions";
+import type { Attachment, CodeRepository, Delegation, Message, Session } from "../api/sessions";
+import { readyClaude, simulateDownload, simulateLogin } from "./fakeClaude";
 
 const now = () => new Date().toISOString();
 
@@ -32,41 +43,81 @@ export function sessionOf(
   };
 }
 
-function append(
-  session: Session,
-  role: Message["role"],
-  content: string,
-  attachments: Attachment[] = [],
-) {
-  const { id, messages } = session;
-  const message = newMessage(`${id}-m${messages.length}`, role, content);
-  if (attachments.length > 0) message.attachments = attachments;
-  session.messages = [...messages, message];
+/** 発言を末尾に加えるか、同じIDの発言と置き換える。 */
+function put(session: Session, message: Message) {
+  const exists = session.messages.some((m) => m.id === message.id);
+  session.messages = exists
+    ? session.messages.map((m) => (m.id === message.id ? message : m))
+    : [...session.messages, message];
   session.updatedAt = now();
 }
 
-/** 1回の応答。delta で少しずつ流し、finish か fail で終える。 */
+const nextId = ({ id, messages }: Session) => `${id}-m${messages.length}`;
+
+const reasonOf = (attachments: Attachment[]) =>
+  attachments.length > 0
+    ? "添付ファイルの中身を読む必要がありますが、手元のモデルにはファイル名しか伝わりません。"
+    : "";
+
+/** 1回の応答。delta で本文を流すか update で発言を置き換え、finish か fail で終える。 */
 export class FakeReply {
   readonly body: ReadableStream<Uint8Array>;
+  message: Message;
   closed = false;
   private controller!: ReadableStreamDefaultController<Uint8Array>;
   private readonly session: Session;
-  private content = "";
+  private readonly access = new Map<string, (allow: boolean) => void>();
 
-  constructor(session: Session) {
+  constructor(session: Session, message: Message) {
     this.session = session;
+    this.message = message;
     this.body = new ReadableStream({
       start: (controller) => {
         this.controller = controller;
       },
       // 画面側で停止したとき。本物のサーバーと同じく、届いた分は履歴に残す。
-      cancel: () => this.save(),
+      cancel: () => {
+        const { delegation } = this.message;
+        if (delegation) {
+          const steps = delegation.steps?.map((step) =>
+            step.status === "running" ? { ...step, status: "failed" as const } : step,
+          );
+          this.message = {
+            ...this.message,
+            delegation: { ...delegation, status: "stopped", access: undefined, steps },
+          };
+        }
+        this.save();
+        for (const answer of this.access.values()) answer(false);
+      },
     });
   }
 
+  /** 会話で扱っているリポジトリ。 */
+  get repository() {
+    return this.session.repository;
+  }
+
   delta(delta: string) {
-    this.content += delta;
+    this.message = { ...this.message, content: this.message.content + delta };
     this.emit({ type: "text-delta", id: "text", delta });
+  }
+
+  update(changes: Partial<Message>) {
+    this.message = { ...this.message, ...changes };
+    this.emit({ type: "data-message", data: this.message });
+  }
+
+  /** 接続の許可を求め、画面からの返事を待つ。 */
+  askAccess(group: HostGroup): Promise<boolean> {
+    return new Promise((resolve) => this.access.set(group.id, resolve));
+  }
+
+  answerAccess(id: string, allow: boolean) {
+    const answer = this.access.get(id);
+    this.access.delete(id);
+    answer?.(allow);
+    return answer !== undefined;
   }
 
   finish() {
@@ -83,7 +134,7 @@ export class FakeReply {
 
   private save() {
     this.closed = true;
-    if (this.content) append(this.session, "assistant", this.content);
+    if (this.message.content || this.message.delegation) put(this.session, this.message);
   }
 
   private emit(event: object | "[DONE]") {
@@ -98,13 +149,27 @@ type Options = {
   googleClientId?: string;
   /** 発言を受け取るたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して応答を進める。 */
   onChat?: (reply: FakeReply, prompt: string) => void;
+  /** Claudeの準備の状況と設定。省略すると、準備が済んでいて、確認する設定になる。 */
+  claude?: Claude;
+  /** Claudeが作業を始めるたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して進める。 */
+  onDelegate?: (reply: FakeReply, claude: Claude) => void;
+  delegations?: DelegationLogEntry[];
+  repositories?: LocalRepository[];
 };
 
 type ChatPart =
   | { type: "text"; text: string }
   | { type: "file"; mediaType: string; filename: string; url: string };
 
-type ChatRequest = { id: string; messages: { parts: ChatPart[] }[] };
+type ChatRequest = {
+  id: string;
+  target: ChatTarget;
+  repository?: CodeRepository;
+  messages: { parts: ChatPart[] }[];
+};
+
+const stream = (reply: FakeReply) =>
+  new HttpResponse(reply.body, { headers: { "Content-Type": "text/event-stream" } });
 
 const notFound = () => HttpResponse.json({ error: "session not found" }, { status: 404 });
 
@@ -113,16 +178,36 @@ export class FakeApi {
   sessions: Session[];
   /** 直近の応答。 */
   reply?: FakeReply;
+  readonly claude: Claude;
+  /** 直近の、提案への返事と接続の許可への返事。 */
+  answer?: DelegationAnswer;
+  accessAnswer?: { allow: boolean; remember: boolean };
+  loginMethod?: LoginMethod;
+  readonly delegations: DelegationLogEntry[];
+  /** 先に起動するように頼まれた内容。 */
+  readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
+  private readonly repositories: LocalRepository[];
   private readonly onChat: Options["onChat"];
+  private readonly onDelegate: Options["onDelegate"];
   private readonly googleClientId: string;
   private readonly icons: Record<IconOwner, string> = { user: "", agent: "" };
   private google?: GoogleAccount;
   private readonly files = new Map<string, { content: ArrayBuffer; mediaType: string }>();
   private uploadCount = 0;
 
-  constructor({ sessions = [], googleClientId = "", onChat }: Options = {}) {
+  constructor(options: Options = {}) {
+    const {
+      sessions = [],
+      googleClientId = "",
+      claude = readyClaude(),
+      delegations = [],
+    } = options;
     this.sessions = sessions;
-    this.onChat = onChat;
+    this.onChat = options.onChat;
+    this.onDelegate = options.onDelegate;
+    this.claude = claude;
+    this.delegations = delegations;
+    this.repositories = options.repositories ?? [];
     this.googleClientId = googleClientId;
   }
 
@@ -196,7 +281,7 @@ export class FakeApi {
         },
       ),
       http.post<never, ChatRequest>("/api/chat", async ({ request }) => {
-        const { id, messages } = await request.json();
+        const { id, target, repository, messages } = await request.json();
         const session = this.find(id);
         if (!session) return notFound();
         const { parts } = messages[0]!;
@@ -209,13 +294,120 @@ export class FakeApi {
         if (session.messages.length === 0) {
           session.title = prompt.trim().split("\n")[0] || attachments[0]!.name;
         }
-        append(session, "user", prompt, attachments);
-        const reply = new FakeReply(session);
-        this.reply = reply;
-        this.onChat?.(reply, prompt);
-        return new HttpResponse(reply.body, { headers: { "Content-Type": "text/event-stream" } });
+        if (target === "claude") session.repository ??= repository;
+        const sent = newMessage(nextId(session), "user", prompt);
+        put(session, attachments.length > 0 ? { ...sent, attachments } : sent);
+        const message = newMessage(nextId(session), "assistant", "");
+        const delegation = this.decide(target, attachments);
+        const reply = this.open(session, delegation ? { ...message, delegation } : message);
+        if (delegation?.status === "running") this.onDelegate?.(reply, this.claude);
+        else if (!delegation) this.onChat?.(reply, prompt);
+        else {
+          reply.update({});
+          reply.finish();
+        }
+        return stream(reply);
+      }),
+      http.post<{ id: string; messageId: string }, DelegationAnswer>(
+        "/api/sessions/:id/messages/:messageId/delegation",
+        async ({ params, request }) => {
+          const session = this.find(params.id);
+          const message = session?.messages.find((m) => m.id === params.messageId);
+          if (!session || !message?.delegation) return notFound();
+          this.answer = await request.json();
+          if (this.answer.action === "decline") {
+            const { delegation: _, ...rest } = message;
+            const reply = this.open(session, { ...rest, content: "" });
+            this.onChat?.(reply, session.messages.at(-2)?.content ?? "");
+            return stream(reply);
+          }
+          const delegation = { ...message.delegation, status: "running" as const };
+          const reply = this.open(session, { ...message, delegation });
+          this.onDelegate?.(reply, this.claude);
+          return stream(reply);
+        },
+      ),
+      http.post<{ id: string; messageId: string }, { paths: string[] }>(
+        "/api/sessions/:id/messages/:messageId/files",
+        async ({ params, request }) => {
+          const session = this.find(params.id);
+          const message = session?.messages.find((m) => m.id === params.messageId);
+          if (!session || !message?.delegation) return notFound();
+          const { paths } = await request.json();
+          const files = message.delegation.files?.map((file) =>
+            paths.includes(file.path)
+              ? { ...file, savedPath: `Claude/${session.title}/${file.path}` }
+              : file,
+          );
+          const saved = { ...message, delegation: { ...message.delegation, files } };
+          put(session, saved);
+          return HttpResponse.json(saved);
+        },
+      ),
+      http.post<{ id: string }, { allow: boolean; remember: boolean }>(
+        "/api/access/:id",
+        async ({ params, request }) => {
+          this.accessAnswer = await request.json();
+          if (!this.reply?.answerAccess(params.id, this.accessAnswer.allow)) return notFound();
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+      http.post<{ id: string; messageId: string }>(
+        "/api/sessions/:id/messages/:messageId/repository",
+        ({ params }) => {
+          const session = this.find(params.id);
+          const message = session?.messages.find((m) => m.id === params.messageId);
+          const repository = message?.delegation?.repository;
+          if (!session || !message?.delegation || !repository) return notFound();
+          const imported = [`claude/${repository.branch}`];
+          const delegation = { ...message.delegation, repository: { ...repository, imported } };
+          put(session, { ...message, delegation });
+          return HttpResponse.json({ ...message, delegation });
+        },
+      ),
+      http.get("/api/repositories", () => HttpResponse.json(this.repositories)),
+      http.post<never, FakeApi["warms"][number]>("/api/claude/warm", async ({ request }) => {
+        this.warms.push(await request.json());
+        return new HttpResponse(null, { status: 202 });
+      }),
+      http.get("/api/delegations", () => HttpResponse.json(this.delegations)),
+      http.get("/api/claude", () => HttpResponse.json(this.claude)),
+      http.put<never, ClaudeSettings>("/api/claude/settings", async ({ request }) => {
+        this.claude.settings = await request.json();
+        this.claude.allowedHosts = this.claude.allowedHosts.filter(({ id }) =>
+          this.claude.settings.allowedHosts.includes(id),
+        );
+        return HttpResponse.json(this.claude);
+      }),
+      http.post("/api/claude/environment", () => {
+        void simulateDownload(this.claude);
+        return HttpResponse.json(this.claude, { status: 202 });
+      }),
+      http.post<never, { method: LoginMethod }>("/api/claude/login", async ({ request }) => {
+        this.loginMethod = (await request.json()).method;
+        void simulateLogin(this.claude);
+        return HttpResponse.json({ url: "https://claude.com/mock-login" });
+      }),
+      http.delete("/api/claude/login", () => {
+        this.claude.account = { loggedIn: false };
+        return HttpResponse.json(this.claude);
       }),
     ];
+  }
+
+  private open(session: Session, message: Message) {
+    this.reply = new FakeReply(session, message);
+    return this.reply;
+  }
+
+  /** 本物のサーバーの判断のうち、添付と宛先による部分だけを再現する。 */
+  private decide(target: ChatTarget, attachments: Attachment[]): Delegation | undefined {
+    const { settings } = this.claude;
+    const reason = target === "claude" ? undefined : reasonOf(attachments);
+    if (target !== "claude" && (!reason || !settings.suggest)) return undefined;
+    const asks = target !== "claude" && settings.mode === "manual";
+    const status = !isReady(this.claude) ? "setup" : asks ? "proposed" : "running";
+    return { id: "delegation", status, reason };
   }
 
   private find(id: string) {

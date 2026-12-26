@@ -1,6 +1,7 @@
 import { type Attachment, AuiIf, ComposerPrimitive, MessagePrimitive } from "@assistant-ui/react";
 import { FileText as FileTextIcon, X } from "lucide-react";
 import { useState } from "react";
+import { sendsWithoutAsking } from "../api/claude";
 import {
   DraftImage,
   DraftItem,
@@ -20,6 +21,8 @@ import {
   SentImage,
   SentVideo,
 } from "../components/ui/attachments";
+import { useChatActions } from "../hooks/useChatActions";
+import { useClaude } from "../hooks/useClaude";
 import { useObjectUrl } from "../hooks/useObjectUrl";
 
 /** 手元にファイルがある間はそれを、なければサーバー上のURLを表示に使う。 */
@@ -67,6 +70,10 @@ function DraftPreview({ attachment }: { attachment: Attachment }) {
 
 /** 入力欄に出す、送信前の添付。 */
 export function DraftAttachments() {
+  const { target } = useChatActions();
+  const claude = useClaude().data;
+  // 添付があれば、手元のモデル宛てでもClaudeに任せることになる。
+  const toClaude = target === "claude" || (!!claude && sendsWithoutAsking(claude));
   return (
     <AuiIf condition={(s) => s.composer.attachments.length > 0}>
       <DraftList aria-label="送信する添付ファイル">
@@ -81,7 +88,11 @@ export function DraftAttachments() {
           )}
         </ComposerPrimitive.Attachments>
       </DraftList>
-      <DraftNote>モデルに伝わるのはファイル名だけです。中身は読み取れません。</DraftNote>
+      <DraftNote data-target={toClaude ? "claude" : "auto"}>
+        {toClaude
+          ? "ファイルの中身もClaudeに渡します。"
+          : "手元のモデルに伝わるのはファイル名だけです。中身は読み取れません。"}
+      </DraftNote>
     </AuiIf>
   );
 }

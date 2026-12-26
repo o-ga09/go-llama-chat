@@ -300,3 +300,36 @@ func TestParams_Seed(t *testing.T) {
 	}
 	assert.Greater(t, len(seeds), 1, "0なら応答のたびに変えること")
 }
+
+func TestAskYesNo(t *testing.T) {
+	tests := []struct {
+		name, reply string
+		want        bool
+	}{
+		{"正常系: 「はい」に近い応答をするモデル", "\xe3\x81\xaf", true},
+		{"正常系: 「いいえ」に近い応答をするモデル", "\xe3\x81\x84", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := open(t, testModel{reply: tt.reply})
+
+			got, err := e.AskYesNo(t.Context(), "作業が必要ですか")
+
+			require.NoError(t, err, "モデルが何を生成しようとしても、2通りの答えに収まること")
+			assert.Equal(t, tt.want, got)
+			pieces, err := collect(t.Context(), e, user("やあ"))
+			require.NoError(t, err)
+			assert.Equal(t, tt.reply, strings.Join(pieces, ""), "その後の会話に影響しないこと")
+		})
+	}
+}
+
+func TestAskYesNo_Canceled(t *testing.T) {
+	e := open(t, testModel{reply: "ok"})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := e.AskYesNo(ctx, "作業が必要ですか")
+
+	require.ErrorIs(t, err, context.Canceled)
+}

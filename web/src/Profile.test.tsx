@@ -113,8 +113,7 @@ describe("Googleアカウント連携", () => {
     linkGoogle({ name: "山田 太郎", picture: "https://example.com/a.png" });
 
     await waitFor(() => expect(imageIn("山田 太郎")).toBe("https://example.com/a.png"));
-    const sidebar = within(screen.getByRole("complementary"));
-    expect(sidebar.getAllByText("山田 太郎")).toHaveLength(2); // サイドバー下部と設定画面
+    expect(screen.getAllByText("山田 太郎")).toHaveLength(2); // サイドバー下部と設定画面
     expect(settings("ユーザー").queryByLabelText("画像を選ぶ")).not.toBeInTheDocument();
 
     await userEvent.click(settings("ユーザー").getByRole("button", { name: "連携を解除" }));

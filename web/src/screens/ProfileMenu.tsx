@@ -1,17 +1,17 @@
-import { ChevronsUpDown, Settings } from "lucide-react";
+import { ChevronsUpDown, Cloud, Settings } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { MenuContent, MenuItem } from "../components/ui/menu";
 import { ProfileButton, ProfileName, SidebarFooter } from "../components/ui/sidebar";
+import { useChatActions } from "../hooks/useChatActions";
 import { useProfile } from "../hooks/useProfile";
 import { DEFAULT_USER_NAME, UserIcon } from "./Avatar";
-import { SettingsDialog } from "./SettingsDialog";
 
 /** サイドバー下部のユーザー。押すとメニューが開く。 */
-export function ProfileMenu() {
+export function ProfileMenu({ onOpenLog }: { onOpenLog: () => void }) {
   const name = useProfile().data?.user.name || DEFAULT_USER_NAME;
   const trigger = useRef<HTMLButtonElement>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const { openSettings } = useChatActions();
   return (
     <SidebarFooter>
       <DropdownMenu.Root>
@@ -24,21 +24,15 @@ export function ProfileMenu() {
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <MenuContent side="top" sideOffset={8}>
-            <MenuItem onSelect={() => setSettingsOpen(true)}>
+            <MenuItem onSelect={onOpenLog}>
+              <Cloud size={16} /> 委任の記録
+            </MenuItem>
+            <MenuItem onSelect={() => openSettings("profile", trigger.current)}>
               <Settings size={16} /> 設定
             </MenuItem>
           </MenuContent>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
-      {settingsOpen && (
-        <SettingsDialog
-          onClose={() => {
-            setSettingsOpen(false);
-            // 開いた時にフォーカスのあったメニュー項目はもうないため、ボタンに戻す。
-            trigger.current?.focus();
-          }}
-        />
-      )}
     </SidebarFooter>
   );
 }

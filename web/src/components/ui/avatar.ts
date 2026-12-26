@@ -5,6 +5,8 @@ const avatar =
 
 export const AgentAvatar = styled("span", `${avatar} bg-accent-soft text-accent`);
 
+export const ClaudeAvatar = styled("span", `${avatar} bg-remote-soft text-remote`);
+
 export const UserAvatar = styled("span", `${avatar} bg-line text-muted`);
 
 export const AvatarImage = styled("img", "size-full object-cover");

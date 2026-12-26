@@ -102,7 +102,7 @@ describe("App", () => {
 
   it("サーバーに届かなければ、エラーを表示して下書きを戻す", async () => {
     renderApp();
-    await screen.findByText("mock-model");
+    await screen.findByRole("button", { name: "宛先: 手元のモデル" });
     server.use(http.all("/api/*", () => HttpResponse.error()));
 
     await send("消えないで");

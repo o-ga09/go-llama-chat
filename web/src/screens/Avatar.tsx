@@ -1,6 +1,6 @@
-import { Cpu, User } from "lucide-react";
+import { Cloud, Cpu, User } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { AgentAvatar, AvatarImage, UserAvatar } from "../components/ui/avatar";
+import { AgentAvatar, AvatarImage, ClaudeAvatar, UserAvatar } from "../components/ui/avatar";
 import { useProfile } from "../hooks/useProfile";
 
 export const DEFAULT_USER_NAME = "ユーザー";
@@ -20,6 +20,14 @@ export function AgentIcon() {
     <AgentAvatar role="img" aria-label={AGENT_NAME}>
       <Icon src={useProfile().data?.agent.icon} fallback={<Cpu size={18} />} />
     </AgentAvatar>
+  );
+}
+
+export function ClaudeIcon() {
+  return (
+    <ClaudeAvatar role="img" aria-label="Claude">
+      <Cloud size={18} />
+    </ClaudeAvatar>
   );
 }
 

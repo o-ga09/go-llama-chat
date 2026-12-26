@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,6 +37,8 @@ type Message struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// Attachments があれば、Contentは空のことがある。
 	Attachments []Attachment `json:"attachments,omitempty"`
+	// Delegation は、この応答をClaudeに任せたときと、任せるか尋ねているときに入る。
+	Delegation *Delegation `json:"delegation,omitempty"`
 }
 
 // Summary は一覧表示に使う、発言本文を除いたセッション情報。
@@ -51,7 +54,9 @@ type Summary struct {
 // ドキュメント指向のNoSQLへそのまま保存できる。
 type Session struct {
 	Summary
-	Messages []Message `json:"messages"`
+	// Repository は、Claudeが扱うリポジトリ。最初に任せたときに決まり、以後は変わらない。
+	Repository *CodeRepository `json:"repository,omitempty"`
+	Messages   []Message       `json:"messages"`
 }
 
 // Repository は会話履歴の保存先を抽象化する。
@@ -88,10 +93,32 @@ func (s *Session) Append(role Role, content string, now time.Time, attachments .
 		}
 		s.Title = titleFrom(titleSource)
 	}
-	m := Message{ID: "msg-" + randomHex(8), Role: role, Content: content, CreatedAt: now, Attachments: attachments}
-	s.Messages = append(s.Messages, m)
-	s.UpdatedAt = now
+	m := NewMessage(role, content, now, attachments...)
+	s.Put(m, now)
 	return m
+}
+
+// NewMessage はIDを発行して発言を作る。
+func NewMessage(role Role, content string, now time.Time, attachments ...Attachment) Message {
+	return Message{ID: "msg-" + randomHex(8), Role: role, Content: content, CreatedAt: now, Attachments: attachments}
+}
+
+// Put は発言を末尾に加える。同じIDの発言があれば、その場所で置き換える。
+// 中身のない応答は残さない。
+func (s *Session) Put(m Message, now time.Time) {
+	i := slices.IndexFunc(s.Messages, func(existing Message) bool { return existing.ID == m.ID })
+	empty := m.Role == RoleAssistant && m.Content == "" && m.Delegation == nil
+	switch {
+	case i < 0 && empty:
+		return
+	case i < 0:
+		s.Messages = append(s.Messages, m)
+	case empty:
+		s.Messages = slices.Delete(s.Messages, i, i+1)
+	default:
+		s.Messages[i] = m
+	}
+	s.UpdatedAt = now
 }
 
 // Attachment は、いずれかの発言に含まれる添付を探す。

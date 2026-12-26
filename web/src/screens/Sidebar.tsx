@@ -27,10 +27,11 @@ type Props = {
   sessions: SessionSummary[];
   selectedId: string | undefined;
   onSelect: (id: string | undefined) => void;
+  onOpenLog: () => void;
   onClose: () => void;
 };
 
-export function Sidebar({ sessions, selectedId, onSelect, onClose }: Props) {
+export function Sidebar({ sessions, selectedId, onSelect, onOpenLog, onClose }: Props) {
   const list = { selectedId, onSelect };
   return (
     <SidebarRoot>
@@ -61,7 +62,7 @@ export function Sidebar({ sessions, selectedId, onSelect, onClose }: Props) {
           sessions={sessions.filter((s) => !s.pinned)}
         />
       </SidebarScroll>
-      <ProfileMenu />
+      <ProfileMenu onOpenLog={onOpenLog} />
     </SidebarRoot>
   );
 }

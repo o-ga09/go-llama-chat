@@ -35,6 +35,9 @@ export const AssistantMessageRoot = styled(MessagePrimitive.Root, "flex gap-3");
 
 export const AssistantBody = styled("div", "min-w-0 flex-1 space-y-2 pt-0.5");
 
+/** 委任した応答の、経過・返答・ファイルを並べる。 */
+export const WorkSections = styled("div", "space-y-3.5");
+
 /** 吹き出しの1行目と、アイコンの高さの中心を揃える。 */
 export const UserAvatarSlot = styled("div", "mt-2 shrink-0");
 

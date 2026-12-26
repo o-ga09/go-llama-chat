@@ -1,0 +1,324 @@
+package claude
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/o-ga09/go-llama-chat/internal/session"
+)
+
+// ErrFileNotFound は、作業場所に指定したファイルがないことを表す。
+var ErrFileNotFound = errors.New("workspace file not found")
+
+const (
+	// savedDir は、作ったファイルを保存するVaultのフォルダー。
+	savedDir     = "Claude"
+	maxFiles     = 100
+	maxTitleSize = 60
+)
+
+var (
+	sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+	// ignoredDirs は、道具が作る、利用者に見せる必要のないフォルダー。
+	ignoredDirs = []string{"node_modules", "__pycache__", "venv", "vendor"}
+)
+
+// Workspaces は会話ごとの作業場所。アプリの一時フォルダーに置き、終了時に消す。
+//
+// 中のファイルはVMの中のプログラムが自由に作れる。シンボリックリンクでホストの別の場所を
+// 読み書きさせられないよう、必ず os.Root を通して扱う。
+type Workspaces struct {
+	root  string
+	vault string
+	mu    sync.Mutex // 保存先の名前の重なりを防ぐ
+}
+
+func newWorkspaces(vault string) (*Workspaces, error) {
+	root, err := os.MkdirTemp("", "go-llama-chat-")
+	if err != nil {
+		return nil, fmt.Errorf("create workspace: %w", err)
+	}
+	return &Workspaces{root: root, vault: vault}, nil
+}
+
+func (w *Workspaces) close() error {
+	return os.RemoveAll(w.root)
+}
+
+func (w *Workspaces) dir(sessionID string) (string, error) {
+	if !sessionIDPattern.MatchString(sessionID) {
+		return "", ErrFileNotFound
+	}
+	return filepath.Join(w.root, sessionID), nil
+}
+
+// Dir は、会話の作業場所のパスを返す。まだ作られていないこともある。
+func (w *Workspaces) Dir(sessionID string) string {
+	return filepath.Join(w.root, filepath.Base(sessionID))
+}
+
+func (w *Workspaces) open(sessionID string) (*os.Root, error) {
+	dir, err := w.dir(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrFileNotFound
+	}
+	return root, err
+}
+
+func (w *Workspaces) rename(from, to string) error {
+	source, err := w.dir(from)
+	if err != nil {
+		return err
+	}
+	target, err := w.dir(to)
+	if err != nil {
+		return err
+	}
+	return os.Rename(source, target)
+}
+
+// Exists は、会話の作業場所が残っているかを返す。
+func (w *Workspaces) Exists(sessionID string) bool {
+	dir, err := w.dir(sessionID)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(dir)
+	return err == nil
+}
+
+// Input は作業場所に渡すファイル。
+type Input struct {
+	Name string
+	Open func() (io.ReadCloser, error)
+}
+
+// prepare は作業場所を用意して入力を置き、作業前のファイルの状態を返す。
+func (w *Workspaces) prepare(sessionID string, inputs []Input) (dir string, before snapshot, err error) {
+	dir, err = w.dir(sessionID)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create workspace: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = root.Close() }()
+	for _, input := range inputs {
+		if err := place(root, input); err != nil {
+			return "", nil, fmt.Errorf("copy input: %w", err)
+		}
+	}
+	before, err = takeSnapshot(root)
+	return dir, before, err
+}
+
+func place(root *os.Root, input Input) (err error) {
+	// 前の作業で置いたものや、Claudeが書き換えたものを上書きしない。
+	name := uniqueName(safeFileName(input.Name), func(name string) bool {
+		_, err := root.Lstat(name)
+		return err == nil
+	})
+	src, err := input.Open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	return errors.Join(err, dst.Close())
+}
+
+type fileState struct {
+	modTime time.Time
+	size    int64
+}
+
+type snapshot map[string]fileState
+
+func takeSnapshot(root *os.Root) (snapshot, error) {
+	files := snapshot{}
+	err := fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name != "." && (strings.HasPrefix(d.Name(), ".") || d.IsDir() && slices.Contains(ignoredDirs, d.Name())) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() && name != "." {
+			// リポジトリの変更は、ファイルではなくコミットとして見せる。
+			if _, err := root.Lstat(path.Join(name, ".git")); err == nil {
+				return fs.SkipDir
+			}
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files[name] = fileState{info.ModTime(), info.Size()}
+		return nil
+	})
+	return files, err
+}
+
+// changes は、作業前から増えたか変わったファイルを名前順に返す。
+func (w *Workspaces) changes(sessionID string, before snapshot) ([]session.DelegationFile, error) {
+	root, err := w.open(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	after, err := takeSnapshot(root)
+	if err != nil {
+		return nil, fmt.Errorf("list workspace: %w", err)
+	}
+	var files []session.DelegationFile
+	for name, state := range after {
+		if old, ok := before[name]; !ok || !old.modTime.Equal(state.modTime) || old.size != state.size {
+			files = append(files, session.DelegationFile{Path: name, Size: state.size})
+		}
+	}
+	slices.SortFunc(files, func(a, b session.DelegationFile) int { return strings.Compare(a.Path, b.Path) })
+	if len(files) > maxFiles {
+		slog.Warn("too many files were created; showing only some", "session", sessionID, "count", len(files), "shown", maxFiles)
+		files = files[:maxFiles]
+	}
+	return files, nil
+}
+
+// Open は作業場所のファイルを開く。
+func (w *Workspaces) Open(sessionID, name string) (*os.File, error) {
+	root, err := w.open(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return openRegular(root, name)
+}
+
+func openRegular(root *os.Root, name string) (*os.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, ErrFileNotFound
+	}
+	// 名前付きパイプなどを開くと、読み込みが終わらなくなる。
+	if info, err := root.Stat(name); err != nil || !info.Mode().IsRegular() {
+		return nil, ErrFileNotFound
+	}
+	return root.Open(name)
+}
+
+// Save はファイルをVaultの Claude/<会話の題名>/ に写し、Vaultからの相対パスを返す。
+// 同じ名前のファイルがあれば、番号を付けて残す。
+func (w *Workspaces) Save(sessionID, title, name string) (string, error) {
+	src, err := w.Open(sessionID, name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = src.Close() }()
+
+	vault, err := os.OpenRoot(w.vault)
+	if err != nil {
+		return "", fmt.Errorf("open vault: %w", err)
+	}
+	defer func() { _ = vault.Close() }()
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	target := path.Join(savedDir, safeTitle(title), name)
+	if err := vault.MkdirAll(path.Dir(target), 0o700); err != nil {
+		return "", fmt.Errorf("create folder: %w", err)
+	}
+	target = uniqueName(target, func(name string) bool {
+		_, err := vault.Lstat(name)
+		return err == nil
+	})
+	dst, err := vault.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("save file: %w", err)
+	}
+	_, err = io.Copy(dst, src)
+	if err := errors.Join(err, dst.Close()); err != nil {
+		return "", errors.Join(fmt.Errorf("save file: %w", err), vault.Remove(target))
+	}
+	return target, nil
+}
+
+// uniqueName は、使われていなければそのまま、使われていれば「名前 2.拡張子」のように番号を付けて返す。
+func uniqueName(name string, taken func(string) bool) string {
+	ext := path.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for i, candidate := 2, name; ; i++ {
+		if !taken(candidate) {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s %d%s", base, i, ext)
+	}
+}
+
+// safeFileName は、利用者が付けた名前を1つのファイル名として使える形にする。
+func safeFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r == '/' || r == '\\' || unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, name)
+	if name = strings.TrimLeft(name, "."); name == "" {
+		return "file"
+	}
+	return name
+}
+
+// safeTitle は、会話の題名をObsidianのリンクでも使えるフォルダー名にする。
+func safeTitle(title string) string {
+	title = strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`/\:*?"<>|#^[]`, r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSuffix(title, "…"))
+	if runes := []rune(title); len(runes) > maxTitleSize {
+		title = string(runes[:maxTitleSize])
+	}
+	if title = strings.Trim(title, " ."); title == "" {
+		return "会話"
+	}
+	return title
+}
+
+// MediaType はファイル名から種類を推測する。
+func MediaType(name string) string {
+	if t := mime.TypeByExtension(strings.ToLower(path.Ext(name))); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}

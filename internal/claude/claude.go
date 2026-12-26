@@ -1,0 +1,186 @@
+// Package claude は、手元のモデルの手に余る依頼をClaude Codeに任せる。
+//
+// Claude Codeは、github.com/goccy/go-linux がこのプロセスの中で動かすLinuxで実行する。
+// ホストのうち見えるのは、会話ごとの作業場所とClaude Codeの設定の置き場所だけで、Vaultは渡さない。
+package claude
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+var (
+	// ErrNotReady は、環境の準備かログインが済んでいないことを表す。
+	ErrNotReady = errors.New("claude is not ready")
+	// ErrBusy は、同じ会話で別の作業が進んでいることを表す。
+	ErrBusy = errors.New("another task is running in this session")
+)
+
+// Config は Client の置き場所。
+type Config struct {
+	// Vault には設定と委任の記録を置く。
+	Vault string
+	// ConfigDir にはClaude Codeのログイン情報と会話を置く。Vaultは同期されることがあるため、別の場所にする。
+	ConfigDir string
+	// DataDir には、会話をまたいで使うリポジトリの複製と、会話ごとの作業フォルダーを置く。
+	DataDir string
+	// CacheDir にはダウンロードしたClaude CodeとLinuxを置く。
+	CacheDir string
+	// HostClaude は、すでに入っていてVMの中でも動くClaude Code。空なら、専用のものをダウンロードする。
+	HostClaude string
+	// UserDir は、利用者が普段使っているClaude Codeの設定の置き場所（~/.claude）。
+	// 確認の仕方の初期値に使い、スキルなどを作業環境に写す。
+	UserDir string
+	// UserMCP は、普段のClaude CodeのMCPサーバーの設定ファイル（~/.claude.json）。
+	UserMCP string
+	// RepoStore は、GitHubから取得したリポジトリを保存しておく場所。ディスクが残らない環境で、
+	// オブジェクトストレージをマウントしたフォルダーなどを指定する。空なら使わない。
+	RepoStore string
+	// GitHubToken は、GitHubへの通信に付け足すトークンを返す。
+	GitHubToken func(ctx context.Context) (string, error)
+}
+
+// DefaultConfig はOSの標準の置き場所を使う Config を返す。
+func DefaultConfig(vault string) (Config, error) {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find config directory: %w", err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find cache directory: %w", err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find home directory: %w", err)
+	}
+	return Config{
+		Vault:       vault,
+		ConfigDir:   filepath.Join(config, "go-llama-chat", "claude"),
+		DataDir:     filepath.Join(config, "go-llama-chat"),
+		CacheDir:    filepath.Join(cache, "go-llama-chat"),
+		HostClaude:  findHostClaude(),
+		UserDir:     filepath.Join(home, ".claude"),
+		UserMCP:     filepath.Join(home, ".claude.json"),
+		GitHubToken: hostGitHubToken,
+	}, nil
+}
+
+// Client はClaude Codeの準備、ログイン、実行をまとめて扱う。
+type Client struct {
+	Settings   *SettingsStore
+	Log        *Log
+	Workspaces *Workspaces
+
+	env       *environment
+	configDir string
+	userDir   string
+	dial      dialFunc
+	github    *github
+	mcpConfig string
+	repoStore string
+	githubURL string // テストで差し替える
+	mirrors   sync.Mutex
+	repos     *repositories
+
+	mu      sync.Mutex
+	account *Account // nilなら未確認
+	login   *loginAttempt
+	running map[string]bool // 作業中の会話
+	lives   map[string]*live
+	warm    *warmup
+	closed  bool
+}
+
+// New はClientを作る。使い終わったら Close を呼ぶこと。
+func New(cfg Config) (*Client, error) {
+	if err := os.MkdirAll(cfg.ConfigDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create claude config directory: %w", err)
+	}
+	if cfg.GitHubToken == nil {
+		cfg.GitHubToken = func(context.Context) (string, error) { return "", nil }
+	}
+	github, err := newGitHub(cfg.GitHubToken)
+	if err != nil {
+		return nil, fmt.Errorf("prepare github proxy: %w", err)
+	}
+	workspaces, err := newWorkspaces(cfg.Vault)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{
+		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
+		Log:        newLog(cfg.Vault),
+		Workspaces: workspaces,
+		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, tools),
+		configDir:  cfg.ConfigDir,
+		userDir:    cfg.UserDir,
+		dial:       publicDialer.DialContext,
+		github:     github,
+		mcpConfig:  cfg.UserMCP,
+		repoStore:  cfg.RepoStore,
+		githubURL:  "https://github.com/",
+		repos:      newRepositories(filepath.Join(cfg.DataDir, "repositories")),
+		running:    map[string]bool{},
+		lives:      map[string]*live{},
+	}
+	c.repos.clean(time.Now())
+	return c, nil
+}
+
+// PrepareEnvironment は、作業に必要なものをダウンロードし終えるまで待つ。
+// コンテナイメージに含めておけば、起動した後のダウンロードが要らなくなる。
+func PrepareEnvironment(ctx context.Context, cfg Config) error {
+	e := newEnvironment(cfg.CacheDir, cfg.HostClaude, tools)
+	err := e.download(ctx)
+	if err == nil {
+		err = e.load()
+	}
+	return errors.Join(err, e.close())
+}
+
+// Close はログインを打ち切り、保存していない作業ファイルを消す。
+func (c *Client) Close() error {
+	c.cancelLogin()
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.closeIdle()
+	return errors.Join(c.env.close(), c.Workspaces.close())
+}
+
+// Status は画面に見せる準備の状況。
+type Status struct {
+	Environment EnvironmentStatus `json:"environment"`
+	Account     Account           `json:"account"`
+	Settings    Settings          `json:"settings"`
+}
+
+// Ready は、すぐに作業を任せられるかを返す。
+func (s Status) Ready() bool {
+	return s.Environment.State == EnvironmentReady && s.Account.LoggedIn
+}
+
+// Status は準備の状況を返す。初回だけ、ログインの確認に1秒ほどかかる。
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	settings, err := c.Settings.Get()
+	if err != nil {
+		return Status{}, err
+	}
+	s := Status{Environment: c.env.status(), Settings: settings}
+	if s.Environment.State != EnvironmentReady {
+		return s, nil
+	}
+	s.Account, err = c.Account(ctx)
+	return s, err
+}
+
+// Prepare は環境のダウンロードを裏で始める。すでに準備済みなら、新しい版に更新する。
+func (c *Client) Prepare() {
+	c.env.prepare()
+}

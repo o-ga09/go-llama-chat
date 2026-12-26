@@ -9,8 +9,10 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/claude"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/session"
 )
@@ -24,6 +26,8 @@ type Generator interface {
 	// Generate は会話全体を受け取り、応答をトークン単位で順に返す。
 	// エラーを返した時点で生成は終わる。ctxがキャンセルされたら速やかに終了すること。
 	Generate(ctx context.Context, messages []session.Message) iter.Seq2[string, error]
+	// AskYesNo は、会話とは別に「はい」か「いいえ」で答えさせる。Claudeに任せるかの判断に使う。
+	AskYesNo(ctx context.Context, question string) (bool, error)
 }
 
 // Config はサーバーが使う依存と設定。
@@ -32,6 +36,11 @@ type Config struct {
 	Attachments session.AttachmentStore
 	Profiles    profile.Repository
 	Generator   Generator
+	// 以下は、Claudeへの委任に使う。
+	Delegate       Delegate
+	ClaudeSettings *claude.SettingsStore
+	Log            *claude.Log
+	Workspaces     *claude.Workspaces
 	// Static はビルド済みUI（index.htmlを含む）のルート。
 	Static fs.FS
 	// GoogleClientID を設定すると、画面からGoogleアカウントの名前とアイコンを取り込める。
@@ -40,11 +49,13 @@ type Config struct {
 
 type server struct {
 	Config
+	access accessRequests
+	live   sync.Map // Claudeが作業している発言のID
 }
 
 // New はWeb UIとAPIのハンドラを組み立てる。
 func New(cfg Config) http.Handler {
-	s := &server{cfg}
+	s := &server{Config: cfg}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/model", s.getModel)
@@ -54,7 +65,20 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.updateSession)
 	mux.HandleFunc("POST /api/sessions/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/sessions/{id}/attachments/{attachmentID}", s.getAttachment)
+	mux.HandleFunc("GET /api/sessions/{id}/files/{path...}", s.getWorkspaceFile)
+	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/delegation", s.answerDelegation)
+	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/files", s.saveWorkspaceFiles)
+	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/repository", s.importRepository)
 	mux.HandleFunc("POST /api/chat", s.chat)
+	mux.HandleFunc("GET /api/delegations", s.listDelegations)
+	mux.HandleFunc("POST /api/access/{id}", s.answerAccess)
+	mux.HandleFunc("GET /api/repositories", s.listRepositories)
+	mux.HandleFunc("GET /api/claude", s.getClaude)
+	mux.HandleFunc("POST /api/claude/warm", s.warmClaude)
+	mux.HandleFunc("POST /api/claude/environment", s.prepareClaude)
+	mux.HandleFunc("PUT /api/claude/settings", s.putClaudeSettings)
+	mux.HandleFunc("POST /api/claude/login", s.loginClaude)
+	mux.HandleFunc("DELETE /api/claude/login", s.logoutClaude)
 	mux.HandleFunc("GET /api/profile", s.getProfile)
 	mux.HandleFunc("PUT /api/profile/icons/{owner}", s.putIcon)
 	mux.HandleFunc("DELETE /api/profile/icons/{owner}", s.deleteIcon)
@@ -97,6 +121,7 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 		writeRepositoryError(w, err)
 		return
 	}
+	s.refresh(found)
 	writeJSON(w, http.StatusOK, found)
 }
 

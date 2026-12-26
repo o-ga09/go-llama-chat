@@ -1,7 +1,7 @@
 import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 import { server } from "../test/server";
-import { streamChat } from "./chat";
+import { type ReplyStream, streamChat } from "./chat";
 import { ApiError } from "./client";
 
 const encoder = new TextEncoder();
@@ -24,14 +24,15 @@ function respondWith(chunks: Uint8Array[]) {
   return requests;
 }
 
-async function collect(stream: AsyncIterable<string>) {
+async function collect(stream: ReplyStream) {
   const deltas: string[] = [];
-  for await (const delta of stream) deltas.push(delta);
+  for await (const update of stream) if ("delta" in update) deltas.push(update.delta);
   return deltas;
 }
 
 const input = {
   sessionId: "s1",
+  target: "auto" as const,
   text: "やあ",
   attachments: [],
   signal: new AbortController().signal,
@@ -50,7 +51,11 @@ describe("streamChat", () => {
     expect(await collect(await streamChat(input))).toEqual(["こん", "にちは\n"]);
 
     expect(requests).toEqual([
-      { id: "s1", messages: [{ role: "user", parts: [{ type: "text", text: "やあ" }] }] },
+      {
+        id: "s1",
+        target: "auto",
+        messages: [{ role: "user", parts: [{ type: "text", text: "やあ" }] }],
+      },
     ]);
   });
 
@@ -68,8 +73,12 @@ describe("streamChat", () => {
       url: "/api/sessions/s1/attachments/0a.png",
     };
     expect(requests).toEqual([
-      { id: "s1", messages: [{ role: "user", parts: [file, { type: "text", text: "やあ" }] }] },
-      { id: "s1", messages: [{ role: "user", parts: [file] }] },
+      {
+        id: "s1",
+        target: "auto",
+        messages: [{ role: "user", parts: [file, { type: "text", text: "やあ" }] }],
+      },
+      { id: "s1", target: "auto", messages: [{ role: "user", parts: [file] }] },
     ]);
   });
 
