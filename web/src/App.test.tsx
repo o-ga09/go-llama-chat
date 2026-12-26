@@ -4,11 +4,11 @@ import { http, HttpResponse } from "msw/http";
 import { describe, expect, it } from "vitest";
 import type { Session } from "./api/sessions";
 import { App } from "./App";
-import { FakeApi, sessionOf } from "./test/fakeApi";
+import { FakeApi, sessionOf } from "./mocks/fakeApi";
 import { server } from "./test/server";
 
 function renderApp(sessions?: Session[]) {
-  const api = new FakeApi(sessions);
+  const api = new FakeApi({ sessions });
   server.use(...api.handlers);
   render(<App />);
   return api;
@@ -28,13 +28,13 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: "go-llama-chat" })).toBeVisible();
 
     await send("やあ");
-    await waitFor(() => api.delta("こんに"));
+    await waitFor(() => api.reply!.delta("こんに"));
     expect(await screen.findByText("こんに")).toBeVisible();
-    api.delta("ちは **太字**");
+    api.reply!.delta("ちは **太字**");
     expect(await screen.findByText("太字")).toHaveProperty("tagName", "STRONG");
     expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
 
-    api.finish();
+    api.reply!.finish();
     expect(await screen.findByRole("button", { name: "送信" })).toBeInTheDocument();
     expect(await section("最近の更新").findByText("やあ")).toBeVisible();
     expect(screen.getByRole("heading", { name: "やあ" })).toBeVisible();
@@ -73,7 +73,7 @@ describe("App", () => {
   it("停止すると、届いた分の応答を残して送信可能に戻る", async () => {
     const api = renderApp();
     await send("やあ");
-    await waitFor(() => api.delta("途中まで"));
+    await waitFor(() => api.reply!.delta("途中まで"));
     await screen.findByText("途中まで");
 
     await userEvent.click(screen.getByRole("button", { name: "停止" }));
@@ -86,13 +86,13 @@ describe("App", () => {
   it("応答の生成に失敗したら理由を表示する", async () => {
     const api = renderApp();
     await send("やあ");
-    await waitFor(() => api.fail("応答の生成に失敗しました"));
+    await waitFor(() => api.reply!.fail("応答の生成に失敗しました"));
     expect(await screen.findByRole("alert")).toHaveTextContent("応答の生成に失敗しました");
   });
 
   it("サーバーに届かなければ、エラーを表示して下書きを戻す", async () => {
     renderApp();
-    await screen.findByText("test-model");
+    await screen.findByText("mock-model");
     server.use(http.all("/api/*", () => HttpResponse.error()));
 
     await send("消えないで");

@@ -1,0 +1,151 @@
+import { http, HttpResponse } from "msw/http";
+import type { Message, Session } from "../api/sessions";
+
+const now = () => new Date().toISOString();
+
+const newMessage = (id: string, role: Message["role"], content: string): Message => ({
+  id,
+  role,
+  content,
+  createdAt: now(),
+});
+
+/** contentsは、ユーザーの発言から始まり交互に並ぶ会話。 */
+export function sessionOf(
+  id: string,
+  title: string,
+  contents: string[] = [],
+  overrides: Partial<Session> = {},
+): Session {
+  const messages = contents.map((content, i) =>
+    newMessage(`${id}-m${i}`, i % 2 === 0 ? "user" : "assistant", content),
+  );
+  return {
+    id,
+    title,
+    pinned: false,
+    createdAt: now(),
+    updatedAt: now(),
+    messages,
+    ...overrides,
+  };
+}
+
+function append(session: Session, role: Message["role"], content: string) {
+  const { id, messages } = session;
+  session.messages = [...messages, newMessage(`${id}-m${messages.length}`, role, content)];
+  session.updatedAt = now();
+}
+
+/** 1回の応答。delta で少しずつ流し、finish か fail で終える。 */
+export class FakeReply {
+  readonly body: ReadableStream<Uint8Array>;
+  closed = false;
+  private controller!: ReadableStreamDefaultController<Uint8Array>;
+  private readonly session: Session;
+  private content = "";
+
+  constructor(session: Session) {
+    this.session = session;
+    this.body = new ReadableStream({
+      start: (controller) => {
+        this.controller = controller;
+      },
+      // 画面側で停止したとき。本物のサーバーと同じく、届いた分は履歴に残す。
+      cancel: () => this.save(),
+    });
+  }
+
+  delta(delta: string) {
+    this.content += delta;
+    this.emit({ type: "text-delta", id: "text", delta });
+  }
+
+  finish() {
+    this.save();
+    this.emit("[DONE]");
+    this.controller.close();
+  }
+
+  fail(errorText: string) {
+    this.save();
+    this.emit({ type: "error", errorText });
+    this.controller.close();
+  }
+
+  private save() {
+    this.closed = true;
+    if (this.content) append(this.session, "assistant", this.content);
+  }
+
+  private emit(event: object | "[DONE]") {
+    const data = typeof event === "string" ? event : JSON.stringify(event);
+    this.controller.enqueue(new TextEncoder().encode(`data: ${data}\n\n`));
+  }
+}
+
+type Options = {
+  sessions?: Session[];
+  /** 発言を受け取るたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して応答を進める。 */
+  onChat?: (reply: FakeReply, prompt: string) => void;
+};
+
+type ChatRequest = { id: string; messages: { parts: { text: string }[] }[] };
+
+const notFound = () => HttpResponse.json({ error: "session not found" }, { status: 404 });
+
+/** Goのサーバーと同じAPIをメモリ上で再現する。テストと pnpm dev:mock の両方で使う。 */
+export class FakeApi {
+  sessions: Session[];
+  /** 直近の応答。 */
+  reply?: FakeReply;
+  private readonly onChat: Options["onChat"];
+
+  constructor({ sessions = [], onChat }: Options = {}) {
+    this.sessions = sessions;
+    this.onChat = onChat;
+  }
+
+  get handlers() {
+    return [
+      http.get("/api/model", () => HttpResponse.json({ name: "mock-model" })),
+      http.get("/api/sessions", () =>
+        HttpResponse.json(this.sessions.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
+      ),
+      http.post("/api/sessions", () => {
+        const created = sessionOf(`s${this.sessions.length + 1}`, "新しい会話");
+        this.sessions = [created, ...this.sessions];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+      http.get<{ id: string }>("/api/sessions/:id", ({ params }) => {
+        const session = this.find(params.id);
+        return session ? HttpResponse.json(session) : notFound();
+      }),
+      http.patch<{ id: string }, { pinned: boolean }>(
+        "/api/sessions/:id",
+        async ({ params, request }) => {
+          const session = this.find(params.id);
+          if (!session) return notFound();
+          session.pinned = (await request.json()).pinned;
+          return HttpResponse.json(session);
+        },
+      ),
+      http.post<never, ChatRequest>("/api/chat", async ({ request }) => {
+        const { id, messages } = await request.json();
+        const session = this.find(id);
+        if (!session) return notFound();
+        const prompt = messages[0]!.parts[0]!.text;
+        if (session.messages.length === 0) session.title = prompt.trim().split("\n")[0]!;
+        append(session, "user", prompt);
+        const reply = new FakeReply(session);
+        this.reply = reply;
+        this.onChat?.(reply, prompt);
+        return new HttpResponse(reply.body, { headers: { "Content-Type": "text/event-stream" } });
+      }),
+    ];
+  }
+
+  private find(id: string) {
+    return this.sessions.find((s) => s.id === id);
+  }
+}
