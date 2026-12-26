@@ -79,6 +79,9 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeAttachmentError(w, http.StatusBadRequest, err)
 		return
 	}
+	if s.Generator == nil {
+		req.Target = targetClaude
+	}
 	if req.Target != targetClaude {
 		req.Repository = nil
 	}

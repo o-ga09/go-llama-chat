@@ -35,7 +35,8 @@ type Config struct {
 	Sessions    session.Repository
 	Attachments session.AttachmentStore
 	Profiles    profile.Repository
-	Generator   Generator
+	// Generator は手元のモデル。nilなら、すべての発言にClaudeが答える。
+	Generator Generator
 	// 以下は、Claudeへの委任に使う。
 	Delegate       Delegate
 	ClaudeSettings *claude.SettingsStore
@@ -93,8 +94,13 @@ func New(cfg Config) http.Handler {
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
+// getModel は手元のモデルの名前を返す。モデルがなければ空にする。
 func (s *server) getModel(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"name": s.Generator.ModelName()})
+	name := ""
+	if s.Generator != nil {
+		name = s.Generator.ModelName()
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": name})
 }
 
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {

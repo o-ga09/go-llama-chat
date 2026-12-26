@@ -177,6 +177,55 @@ func TestChat_DecidesWhoAnswers(t *testing.T) {
 	}
 }
 
+func TestChat_WithoutLocalModel(t *testing.T) {
+	tests := []struct {
+		name, target string
+		ready        bool
+		want         session.DelegationStatus
+	}{
+		{"正常系: 宛先によらず、確認せずにClaudeが答える", "auto", true, session.DelegationDone},
+		{"正常系: 手元のモデルを指定しても、Claudeが答える", "local", true, session.DelegationDone},
+		{"正常系: 宛先がない", "", true, session.DelegationDone},
+		{"正常系: 準備ができていなければ案内する", "auto", false, session.DelegationSetup},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			f.setMode(t, claude.ModeManual)
+			_, err := f.delegate.Settings.Update(func(s *claude.Settings) { s.Suggest = false })
+			require.NoError(t, err)
+			f.delegate.ready = tt.ready
+			s := f.createSession(t)
+
+			status, _, body := do(t, "POST", f.url+"/api/chat", chatTo(tt.target, s.ID, "こんにちは"))
+
+			require.Equal(t, 200, status)
+			reply := lastMessage(t, body)
+			require.NotNil(t, reply.Delegation)
+			assert.Equal(t, tt.want, reply.Delegation.Status)
+			assert.Empty(t, reply.Delegation.Reason)
+			assert.Equal(t, tt.want, f.saved(t, s.ID).Messages[1].Delegation.Status)
+
+			status, _, _ = do(t, "POST", f.url+"/api/sessions/"+s.ID+"/messages/"+reply.ID+"/delegation", `{"action":"decline"}`)
+			assert.Equal(t, http.StatusConflict, status, "代わりに答えるモデルはない")
+		})
+	}
+
+	t.Run("正常系: 宛先を選ばなくても、指定したリポジトリを使う", func(t *testing.T) {
+		f := newFixture(t, nil)
+		s := f.createSession(t)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(chatTo("auto", s.ID, "直して")), &body))
+		body["repository"] = map[string]string{"path": localRepository}
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		status, _, _ := do(t, "POST", f.url+"/api/chat", string(b))
+		require.Equal(t, 200, status)
+		require.Len(t, f.delegate.tasks, 1)
+		assert.Equal(t, localRepository, f.delegate.tasks[0].Repository.Path)
+	})
+}
+
 // propose は、添付付きの発言を送って提案を受け取る。
 func (f fixture) propose(t *testing.T) (conversation *session.Session, reply session.Message, attachment string) {
 	t.Helper()

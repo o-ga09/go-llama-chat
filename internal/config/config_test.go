@@ -48,6 +48,7 @@ func TestLoad_Precedence(t *testing.T) {
 		{"正常系: 環境変数は設定ファイルに優先する", file, env, nil, "env.gguf", 0.2},
 		{"正常系: フラグは環境変数に優先する", file, env, []string{"-model", "flag.gguf", "-temperature", "0"}, "flag.gguf", 0},
 		{"正常系: 項目ごとに優先順位を適用する", file, nil, []string{"-temperature", "0.3"}, "file.gguf", 0.3},
+		{"正常系: モデルは指定しなくてもよい", "temperature: 0.1\n", nil, nil, "", 0.1},
 		{"正常系: 空の環境変数は未指定として扱う", file, map[string]string{"GO_LLAMA_CHAT_MODEL": ""}, nil, "file.gguf", 0.1},
 	}
 	for _, tt := range tests {
@@ -136,7 +137,6 @@ func TestLoad_Errors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"異常系: モデルの指定がない", "", nil, nil, "model"},
 		{"異常系: 設定ファイルがない", "", nil, []string{"-config", "/nonexistent/config.yaml"}, "/nonexistent/config.yaml"},
 		{"異常系: 設定ファイルの項目名の誤り", "model: m.gguf\ntemprature: 1\n", nil, nil, "temprature"},
 		{"異常系: 数値ではない環境変数", "model: m.gguf\n", map[string]string{"GO_LLAMA_CHAT_TOP_K": "many"}, nil, "GO_LLAMA_CHAT_TOP_K"},
