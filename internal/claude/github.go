@@ -84,7 +84,7 @@ func hostGitHubToken(ctx context.Context) (string, error) {
 		return strings.TrimSpace(string(out)), nil
 	}
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		if token := os.Getenv(name); token != "" {
+		if token := strings.TrimSpace(os.Getenv(name)); token != "" {
 			return token, nil
 		}
 	}
