@@ -15,6 +15,8 @@ const (
 	bosToken       = 1
 	eosToken       = 2
 	firstByteToken = 3
+
+	triggeredReply = '!'
 )
 
 // testModel は、決まった文字列だけを生成する極小のGGUFモデル。
@@ -24,8 +26,11 @@ const (
 // チャットテンプレートchatmlのプロンプトは改行で終わるため、改行の次にreplyの先頭が続く。
 // そのため、replyに同じバイトを2回以上含めたり、改行を含めたりはできない。
 type testModel struct {
-	reply    string
-	loop     bool // 終了せずにreplyを繰り返す
+	reply string
+	loop  bool // 終了せずにreplyを繰り返す
+	// trigger を設定すると、会話のどこかにこの文字がある間は、replyの代わりにtriggeredReplyを
+	// 生成し続ける。計算結果を途中まで巻き戻せない、LFM2系の構造（畳み込みと注意機構の混成）になる。
+	trigger  byte
 	template string
 	ctxTrain uint32
 }
@@ -65,18 +70,22 @@ func (m testModel) write(t *testing.T) string {
 		ones[i] = 1
 	}
 
-	const ffn = 8
+	const ffn, heads = 8, 4
 	size := uint64(n)
 	zeros := make([]float32, n*n)
 	path := filepath.Join(t.TempDir(), "tiny-test.gguf")
+	arch, blocks := "llama", uint32(1)
+	if m.trigger != 0 {
+		arch, blocks = "lfm2", 2
+	}
 	metadata := []ggufValue{
-		{"general.architecture", "llama"},
-		{"llama.context_length", m.ctxTrain},
-		{"llama.embedding_length", uint32(n)},
-		{"llama.block_count", uint32(1)},
-		{"llama.feed_forward_length", uint32(ffn)},
-		{"llama.attention.head_count", uint32(4)},
-		{"llama.attention.layer_norm_rms_epsilon", float32(1e-5)},
+		{"general.architecture", arch},
+		{arch + ".context_length", m.ctxTrain},
+		{arch + ".embedding_length", uint32(n)},
+		{arch + ".block_count", blocks},
+		{arch + ".feed_forward_length", uint32(ffn)},
+		{arch + ".attention.head_count", uint32(heads)},
+		{arch + ".attention.layer_norm_rms_epsilon", float32(1e-5)},
 		{"tokenizer.ggml.model", "llama"},
 		{"tokenizer.ggml.tokens", tokens},
 		{"tokenizer.ggml.scores", make([]float32, n)},
@@ -87,20 +96,58 @@ func (m testModel) write(t *testing.T) string {
 	if m.template != "" {
 		metadata = append(metadata, ggufValue{"tokenizer.chat_template", m.template})
 	}
-	writeGGUF(t, path, metadata, []ggufTensor{
+	// block は、残差接続に何も足さないブロックに共通するテンソルを返す。
+	block := func(i int) []ggufTensor {
+		name := func(s string) string { return fmt.Sprintf("blk.%d.%s.weight", i, s) }
+		return []ggufTensor{
+			{name("attn_norm"), []uint64{size}, ones},
+			{name("ffn_norm"), []uint64{size}, ones},
+			{name("ffn_gate"), []uint64{size, ffn}, zeros[:n*ffn]},
+			{name("ffn_down"), []uint64{ffn, size}, zeros[:n*ffn]},
+			{name("ffn_up"), []uint64{size, ffn}, zeros[:n*ffn]},
+		}
+	}
+	tensors := []ggufTensor{
 		{"token_embd.weight", []uint64{size, size}, embedding},
-		{"output_norm.weight", []uint64{size}, ones},
 		{"output.weight", []uint64{size, size}, output},
-		{"blk.0.attn_norm.weight", []uint64{size}, ones},
-		{"blk.0.attn_q.weight", []uint64{size, size}, zeros},
-		{"blk.0.attn_k.weight", []uint64{size, size}, zeros},
-		{"blk.0.attn_v.weight", []uint64{size, size}, zeros},
-		{"blk.0.attn_output.weight", []uint64{size, size}, zeros},
-		{"blk.0.ffn_norm.weight", []uint64{size}, ones},
-		{"blk.0.ffn_gate.weight", []uint64{size, ffn}, zeros[:n*ffn]},
-		{"blk.0.ffn_down.weight", []uint64{ffn, size}, zeros[:n*ffn]},
-		{"blk.0.ffn_up.weight", []uint64{size, ffn}, zeros[:n*ffn]},
-	})
+	}
+	tensors = append(tensors, block(0)...)
+	if m.trigger == 0 {
+		tensors = append(tensors,
+			ggufTensor{"output_norm.weight", []uint64{size}, ones},
+			ggufTensor{"blk.0.attn_q.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.0.attn_k.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.0.attn_v.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.0.attn_output.weight", []uint64{size, size}, zeros},
+		)
+	} else {
+		// QとKが0の注意機構は、会話全体の平均を取る。triggerがあれば、未使用の次元seenに値が立つ。
+		seen := n - 1
+		value := make([]float32, n*n)
+		value[seen*n+firstByteToken+int(m.trigger)] = 100
+		output[(firstByteToken+triggeredReply)*n+seen] = 1
+
+		const convWidth = 3
+		metadata = append(metadata,
+			ggufValue{"lfm2.vocab_size", uint32(n)},
+			ggufValue{"lfm2.shortconv.l_cache", uint32(convWidth)},
+			ggufValue{"lfm2.attention.head_count_kv", []int32{0, heads}}, // 0は畳み込みのブロック
+		)
+		tensors = append(tensors, block(1)...)
+		tensors = append(tensors,
+			ggufTensor{"token_embd_norm.weight", []uint64{size}, ones},
+			ggufTensor{"blk.0.shortconv.conv.weight", []uint64{convWidth, size}, zeros[:convWidth*n]},
+			ggufTensor{"blk.0.shortconv.in_proj.weight", []uint64{size, 3 * size}, make([]float32, 3*n*n)},
+			ggufTensor{"blk.0.shortconv.out_proj.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.1.attn_q.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.1.attn_k.weight", []uint64{size, size}, zeros},
+			ggufTensor{"blk.1.attn_v.weight", []uint64{size, size}, value},
+			ggufTensor{"blk.1.attn_output.weight", []uint64{size, size}, embedding},
+			ggufTensor{"blk.1.attn_q_norm.weight", []uint64{size / heads}, ones[:n/heads]},
+			ggufTensor{"blk.1.attn_k_norm.weight", []uint64{size / heads}, ones[:n/heads]},
+		)
+	}
+	writeGGUF(t, path, metadata, tensors)
 	return path
 }
 
