@@ -1,9 +1,13 @@
 import { attachmentUrl } from "./attachments";
 import { jsonBody, request } from "./client";
-import type { Attachment } from "./sessions";
+import type { Attachment, Message } from "./sessions";
+
+/** 応答する相手。autoなら、手元のモデルで答えるかをサーバーが判断する。 */
+export type ChatTarget = "auto" | "claude";
 
 export type ChatInput = {
   sessionId: string;
+  target: ChatTarget;
   text: string;
   /** アップロード済みの添付。 */
   attachments: Attachment[];
@@ -14,18 +18,25 @@ export type ChatInput = {
 type StreamEvent =
   | { type: "start" | "text-start" | "text-end" | "finish" }
   | { type: "text-delta"; delta: string }
+  | { type: "data-message"; data: Message }
   | { type: "error"; errorText: string };
 
+/** 応答の更新。deltaは本文の続きで、messageは発言全体を置き換える。 */
+export type ReplyUpdate = { delta: string } | { message: Message };
+
+export type ReplyStream = AsyncGenerator<ReplyUpdate>;
+
 /**
- * 発言を送り、応答テキストの差分を順に返す。
+ * 発言を送り、応答の更新を順に返す。
  * サーバーが発言を受け付けた時点で解決し、受け付けられなければ ApiError で失敗する。
  */
 export async function streamChat({
   sessionId,
+  target,
   text,
   attachments,
   signal,
-}: ChatInput): Promise<AsyncGenerator<string>> {
+}: ChatInput): Promise<ReplyStream> {
   const files = attachments.map(({ id, name, mediaType }) => ({
     type: "file",
     mediaType,
@@ -35,19 +46,45 @@ export async function streamChat({
   const response = await request("/api/chat", {
     ...jsonBody("POST", {
       id: sessionId,
+      target,
       messages: [{ role: "user", parts: [...files, ...(text ? [{ type: "text", text }] : [])] }],
     }),
     signal,
   });
-  return readTextDeltas(response.body!);
+  return readReply(response.body!);
 }
 
-async function* readTextDeltas(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** 委任の提案への返事。startでは、送ってよい範囲を添える。 */
+export type DelegationAnswer =
+  | { action: "start"; attachments: string[]; history: boolean }
+  | { action: "resume" | "decline" };
+
+type AnswerInput = {
+  sessionId: string;
+  messageId: string;
+  answer: DelegationAnswer;
+  signal: AbortSignal;
+};
+
+/** 提案に返事をし、同じ発言の続きを受け取る。 */
+export async function streamDelegation({
+  sessionId,
+  messageId,
+  answer,
+  signal,
+}: AnswerInput): Promise<ReplyStream> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/delegation`;
+  const response = await request(path, { ...jsonBody("POST", answer), signal });
+  return readReply(response.body!);
+}
+
+async function* readReply(body: ReadableStream<Uint8Array>): ReplyStream {
   for await (const data of readServerSentEvents(body)) {
     if (data === "[DONE]") return;
     const event = JSON.parse(data) as StreamEvent;
     if (event.type === "error") throw new Error(event.errorText);
-    if (event.type === "text-delta") yield event.delta;
+    if (event.type === "text-delta") yield { delta: event.delta };
+    if (event.type === "data-message") yield { message: event.data };
   }
   throw new Error("接続が途中で切れました");
 }

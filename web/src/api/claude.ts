@@ -1,0 +1,84 @@
+import { jsonBody, request, requestJson } from "./client";
+import type { DelegationStatus, Message } from "./sessions";
+
+/** 確認の仕方。名前と意味はClaude Codeの権限モードと同じ。 */
+export type ClaudeMode = "manual" | "auto" | "bypassPermissions";
+
+export type ClaudeSettings = {
+  mode: ClaudeMode;
+  /** 手元のモデルの判断でClaudeに任せるか。 */
+  suggest: boolean;
+  /** Claude Codeのモデルの別名。空文字ならClaude Codeの既定。 */
+  model: string;
+  allowedHosts: string[];
+};
+
+export type HostGroup = { id: string; label: string; hosts: string[] };
+
+export type Claude = {
+  environment: {
+    state: "empty" | "preparing" | "ready";
+    version?: string;
+    loadedBytes?: number;
+    totalBytes?: number;
+    failed?: boolean;
+  };
+  account: { loggedIn: boolean; email?: string; plan?: string; pending?: boolean };
+  settings: ClaudeSettings;
+  /** settings.allowedHosts の表示用の名前。 */
+  allowedHosts: HostGroup[];
+};
+
+export type LoginMethod = "claudeai" | "console";
+
+export type DelegationLogEntry = {
+  id: string;
+  sessionId: string;
+  sessionTitle: string;
+  sent: string[] | null;
+  model: string;
+  hosts: string[] | null;
+  startedAt: string;
+  durationMs: number;
+  status: DelegationStatus;
+};
+
+export const isReady = ({ environment, account }: Claude) =>
+  environment.state === "ready" && account.loggedIn;
+
+/** 手元のモデルが難しいと判断したら、確認せずにClaudeへ送る設定か。 */
+export const sendsWithoutAsking = (claude: Claude) =>
+  isReady(claude) && claude.settings.suggest && claude.settings.mode !== "manual";
+
+export const getClaude = () => requestJson<Claude>("/api/claude");
+
+/** 作業環境のダウンロードか更新を始める。 */
+export const prepareClaude = () =>
+  requestJson<Claude>("/api/claude/environment", { method: "POST" });
+
+export const updateClaudeSettings = (settings: ClaudeSettings) =>
+  requestJson<Claude>("/api/claude/settings", jsonBody("PUT", settings));
+
+/** ログインを始め、ブラウザで開くURLを受け取る。 */
+export const loginClaude = (method: LoginMethod) =>
+  requestJson<{ url: string }>("/api/claude/login", jsonBody("POST", { method }));
+
+export const logoutClaude = () => requestJson<Claude>("/api/claude/login", { method: "DELETE" });
+
+export const listDelegations = () => requestJson<DelegationLogEntry[]>("/api/delegations");
+
+export const answerAccess = (id: string, answer: { allow: boolean; remember: boolean }) =>
+  request(`/api/access/${encodeURIComponent(id)}`, jsonBody("POST", answer));
+
+const sessionUrl = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}`;
+
+/** まだ保存していない、作業場所のファイル。 */
+export const workspaceFileUrl = (sessionId: string, path: string) =>
+  `${sessionUrl(sessionId)}/files/${path.split("/").map(encodeURIComponent).join("/")}`;
+
+/** 選んだファイルをVaultに保存し、更新後の発言を受け取る。 */
+export const saveWorkspaceFiles = (sessionId: string, messageId: string, paths: string[]) =>
+  requestJson<Message>(
+    `${sessionUrl(sessionId)}/messages/${encodeURIComponent(messageId)}/files`,
+    jsonBody("POST", { paths }),
+  );

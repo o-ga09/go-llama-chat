@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { Tabs } from "radix-ui";
 import { type ReactNode, useEffect, useRef } from "react";
 import {
   type IconOwner,
@@ -23,26 +24,25 @@ import {
   SettingsList,
   SettingsName,
   SettingsNote,
+  SettingsTab,
+  SettingsTabs,
 } from "../components/ui/settings";
+import type { SettingsTabName } from "../hooks/useChatActions";
 import { useProfile, useUpdateProfile } from "../hooks/useProfile";
 import { type GoogleAccount, renderGoogleButton } from "../lib/google";
 import { toIconDataUrl } from "../lib/toIconDataUrl";
+import { ClaudeSettings } from "./ClaudeSettings";
 import { AGENT_NAME, AgentIcon, DEFAULT_USER_NAME, UserIcon } from "./Avatar";
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+type Props = { initialTab: SettingsTabName; onClose: () => void };
+
+export function SettingsDialog({ initialTab, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
-  const profile = useProfile();
-  const { mutate: update, error } = useUpdateProfile();
-  const { user, agent, google } = profile.data ?? {};
 
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
-
-  const chooseIcon = (owner: IconOwner) => (file: File) =>
-    update(async () => setIcon(owner, await toIconDataUrl(file)));
-  const shownError = error ?? profile.error;
 
   return (
     <Dialog
@@ -65,53 +65,74 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             <X size={18} />
           </IconButton>
         </DialogHeader>
-        <SettingsList>
-          {shownError && <Alert role="alert">{shownError.message}</Alert>}
-          <SettingsGroup role="group" aria-label={DEFAULT_USER_NAME}>
-            <IconPreview>
-              <UserIcon />
-            </IconPreview>
-            <SettingsBody>
-              <SettingsName>{user?.name || DEFAULT_USER_NAME}</SettingsName>
-              {google?.linked ? (
-                <>
-                  <SettingsNote>Googleアカウントの名前とアイコンを使っています</SettingsNote>
-                  <ActionButton onClick={() => update(unlinkGoogleAccount)}>
-                    連携を解除
-                  </ActionButton>
-                </>
-              ) : (
-                <IconActions
-                  customized={!!user?.icon}
-                  onChoose={chooseIcon("user")}
-                  onReset={() => update(() => resetIcon("user"))}
-                >
-                  {google?.clientId && (
-                    <GoogleButton
-                      clientId={google.clientId}
-                      onAccount={(account) => update(() => linkGoogleAccount(account))}
-                    />
-                  )}
-                </IconActions>
-              )}
-            </SettingsBody>
-          </SettingsGroup>
-          <SettingsGroup role="group" aria-label={AGENT_NAME}>
-            <IconPreview>
-              <AgentIcon />
-            </IconPreview>
-            <SettingsBody>
-              <SettingsName>{AGENT_NAME}</SettingsName>
-              <IconActions
-                customized={!!agent?.icon}
-                onChoose={chooseIcon("agent")}
-                onReset={() => update(() => resetIcon("agent"))}
-              />
-            </SettingsBody>
-          </SettingsGroup>
-        </SettingsList>
+        <Tabs.Root defaultValue={initialTab}>
+          <SettingsTabs aria-label="設定の種類">
+            <SettingsTab value="profile">名前とアイコン</SettingsTab>
+            <SettingsTab value="claude">Claudeへの委任</SettingsTab>
+          </SettingsTabs>
+          <Tabs.Content value="profile">
+            <ProfileSettings />
+          </Tabs.Content>
+          <Tabs.Content value="claude">
+            <ClaudeSettings />
+          </Tabs.Content>
+        </Tabs.Root>
       </DialogPanel>
     </Dialog>
+  );
+}
+
+function ProfileSettings() {
+  const profile = useProfile();
+  const { mutate: update, error } = useUpdateProfile();
+  const { user, agent, google } = profile.data ?? {};
+  const chooseIcon = (owner: IconOwner) => (file: File) =>
+    update(async () => setIcon(owner, await toIconDataUrl(file)));
+  const shownError = error ?? profile.error;
+  return (
+    <SettingsList>
+      {shownError && <Alert role="alert">{shownError.message}</Alert>}
+      <SettingsGroup role="group" aria-label={DEFAULT_USER_NAME}>
+        <IconPreview>
+          <UserIcon />
+        </IconPreview>
+        <SettingsBody>
+          <SettingsName>{user?.name || DEFAULT_USER_NAME}</SettingsName>
+          {google?.linked ? (
+            <>
+              <SettingsNote>Googleアカウントの名前とアイコンを使っています</SettingsNote>
+              <ActionButton onClick={() => update(unlinkGoogleAccount)}>連携を解除</ActionButton>
+            </>
+          ) : (
+            <IconActions
+              customized={!!user?.icon}
+              onChoose={chooseIcon("user")}
+              onReset={() => update(() => resetIcon("user"))}
+            >
+              {google?.clientId && (
+                <GoogleButton
+                  clientId={google.clientId}
+                  onAccount={(account) => update(() => linkGoogleAccount(account))}
+                />
+              )}
+            </IconActions>
+          )}
+        </SettingsBody>
+      </SettingsGroup>
+      <SettingsGroup role="group" aria-label={AGENT_NAME}>
+        <IconPreview>
+          <AgentIcon />
+        </IconPreview>
+        <SettingsBody>
+          <SettingsName>{AGENT_NAME}</SettingsName>
+          <IconActions
+            customized={!!agent?.icon}
+            onChoose={chooseIcon("agent")}
+            onReset={() => update(() => resetIcon("agent"))}
+          />
+        </SettingsBody>
+      </SettingsGroup>
+    </SettingsList>
   );
 }
 

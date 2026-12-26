@@ -6,16 +6,24 @@ import { MAX_ATTACHMENT_BYTES } from "./api/attachments";
 import type { Attachment } from "./api/sessions";
 import { App } from "./App";
 import { FakeApi, sessionOf } from "./mocks/fakeApi";
+import { readyClaude } from "./mocks/fakeClaude";
 import { server } from "./test/server";
 
 const png = new File(["png"], "猫.png", { type: "image/png" });
 const mp4 = new File(["mp4"], "散歩.mp4", { type: "video/mp4" });
 const pdf = new File(["%PDF"], "資料.pdf", { type: "application/pdf" });
 
+/** 添付を送ってもClaudeを提案しない設定。 */
+function localOnly() {
+  const claude = readyClaude();
+  claude.settings.suggest = false;
+  return claude;
+}
+
 async function renderApp(attachments: Attachment[] = []) {
   const session = sessionOf("s1", "過去の会話", ["前の発言"]);
   session.messages[0]!.attachments = attachments;
-  const api = new FakeApi({ sessions: [session] });
+  const api = new FakeApi({ sessions: [session], claude: localOnly() });
   server.use(...api.handlers);
   render(<App />);
   await screen.findByText("過去の会話");

@@ -16,7 +16,7 @@ export const WelcomeComposer = styled("div", "w-full max-w-2xl space-y-3");
 
 export const ComposerRoot = styled(
   ComposerPrimitive.Root,
-  "rounded-2xl border border-line bg-canvas shadow-sm focus-within:border-accent",
+  "rounded-2xl border border-line bg-canvas shadow-sm focus-within:border-accent data-[target=claude]:border-remote",
 );
 
 export const ComposerInput = styled(
@@ -25,8 +25,6 @@ export const ComposerInput = styled(
 );
 
 export const ComposerToolbar = styled("div", "flex items-center justify-end gap-3 px-3 pt-1 pb-3");
-
-export const ModelName = styled("span", "truncate text-xs text-muted");
 
 const roundButton =
   "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-canvas hover:bg-accent disabled:bg-bubble disabled:text-muted";

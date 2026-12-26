@@ -8,6 +8,48 @@ export type Attachment = {
   file?: File;
 };
 
+export type DelegationStatus =
+  | "setup"
+  | "proposed"
+  | "running"
+  | "waiting"
+  | "done"
+  | "failed"
+  | "stopped";
+
+export type DelegationStep = {
+  id: string;
+  label: string;
+  code?: string;
+  status: "running" | "done" | "failed";
+};
+
+export type DelegationFile = {
+  path: string;
+  size: number;
+  /** Vaultに保存した先。 */
+  savedPath?: string;
+  /** 保存しないまま、作業場所がなくなった。 */
+  expired?: boolean;
+};
+
+/** 応答をClaudeに任せた経過と結果。 */
+export type Delegation = {
+  id: string;
+  status: DelegationStatus;
+  /** 手元のモデルで答えない理由。利用者がClaudeを指定したときはない。 */
+  reason?: string;
+  model?: string;
+  sent?: string[];
+  steps?: DelegationStep[];
+  files?: DelegationFile[];
+  /** 許可を待っている接続。 */
+  access?: { id: string; label: string; hosts: string[] };
+  startedAt?: string;
+  durationMs?: number;
+  error?: string;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant";
@@ -15,6 +57,7 @@ export type Message = {
   createdAt: string;
   /** 添付があれば、contentは空のことがある。 */
   attachments?: Attachment[];
+  delegation?: Delegation;
 };
 
 export type SessionSummary = {

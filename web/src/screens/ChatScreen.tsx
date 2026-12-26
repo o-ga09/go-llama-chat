@@ -9,8 +9,11 @@ import {
   PaneHeader,
   PaneTitle,
 } from "../components/ui/layout";
+import { ChatActionsContext, type SettingsTabName } from "../hooks/useChatActions";
 import { useChatRuntime } from "../hooks/useChatRuntime";
 import { useSessionList } from "../hooks/useSessions";
+import { DelegationLog } from "./DelegationLog";
+import { SettingsDialog } from "./SettingsDialog";
 import { Sidebar } from "./Sidebar";
 import { NewThread, Thread } from "./Thread";
 
@@ -23,44 +26,81 @@ function rejectFileDrop(event: DragEvent) {
   event.dataTransfer.dropEffect = "none";
 }
 
+type OpenSettings = { tab: SettingsTabName; returnFocusTo?: HTMLElement | null };
+
 export function ChatScreen() {
   const [sidebarOpen, setSidebarOpen] = useState(isWide);
+  const [showLog, setShowLog] = useState(false);
+  const [settings, setSettings] = useState<OpenSettings>();
   const sessionList = useSessionList();
-  const { runtime, sessionId, selectSession, error } = useChatRuntime();
+  const { runtime, sessionId, selectSession, error, ...chat } = useChatRuntime();
 
   const sessions = sessionList.data ?? [];
   const title = sessions.find((s) => s.id === sessionId)?.title;
   const shownError = error ?? sessionList.error;
   const notice = shownError && <Alert role="alert">{shownError.message}</Alert>;
+  const openSidebar = () => setSidebarOpen(true);
+
+  const open = (view: { log?: boolean; sessionId: string | undefined }) => {
+    setShowLog(!!view.log);
+    selectSession(view.sessionId);
+    if (!isWide()) setSidebarOpen(false); // 狭い画面では会話を覆っているため閉じる
+  };
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <AppShell onDragOver={rejectFileDrop}>
-        {sidebarOpen && (
-          <Sidebar
-            sessions={sessions}
-            selectedId={sessionId}
-            onSelect={(id) => {
-              selectSession(id);
-              if (!isWide()) setSidebarOpen(false); // 狭い画面では会話を覆っているため閉じる
+    <ChatActionsContext
+      value={{
+        ...chat,
+        sessionId,
+        openSettings: (tab, returnFocusTo) => setSettings({ tab, returnFocusTo }),
+      }}
+    >
+      <AssistantRuntimeProvider runtime={runtime}>
+        <AppShell onDragOver={rejectFileDrop}>
+          {sidebarOpen && (
+            <Sidebar
+              sessions={sessions}
+              selectedId={showLog ? undefined : sessionId}
+              onSelect={(id) => open({ sessionId: id })}
+              onOpenLog={() => open({ log: true, sessionId })}
+              onClose={() => setSidebarOpen(false)}
+            />
+          )}
+          <MainPane>
+            {showLog ? (
+              <DelegationLog
+                sidebarOpen={sidebarOpen}
+                onOpenSidebar={openSidebar}
+                onSelectSession={(id) => open({ sessionId: id })}
+              />
+            ) : (
+              <>
+                {(sessionId || !sidebarOpen) && (
+                  <PaneHeader>
+                    {!sidebarOpen && (
+                      <IconButton aria-label="サイドバーを開く" onClick={openSidebar}>
+                        <PanelLeft size={18} />
+                      </IconButton>
+                    )}
+                    {title && <PaneTitle>{title}</PaneTitle>}
+                  </PaneHeader>
+                )}
+                {sessionId ? <Thread notice={notice} /> : <NewThread notice={notice} />}
+              </>
+            )}
+          </MainPane>
+        </AppShell>
+        {settings && (
+          <SettingsDialog
+            initialTab={settings.tab}
+            onClose={() => {
+              setSettings(undefined);
+              // 開いたときにフォーカスのあった要素は、メニューのようにもうないことがある。
+              settings.returnFocusTo?.focus();
             }}
-            onClose={() => setSidebarOpen(false)}
           />
         )}
-        <MainPane>
-          {(sessionId || !sidebarOpen) && (
-            <PaneHeader>
-              {!sidebarOpen && (
-                <IconButton aria-label="サイドバーを開く" onClick={() => setSidebarOpen(true)}>
-                  <PanelLeft size={18} />
-                </IconButton>
-              )}
-              {title && <PaneTitle>{title}</PaneTitle>}
-            </PaneHeader>
-          )}
-          {sessionId ? <Thread notice={notice} /> : <NewThread notice={notice} />}
-        </MainPane>
-      </AppShell>
-    </AssistantRuntimeProvider>
+      </AssistantRuntimeProvider>
+    </ChatActionsContext>
   );
 }

@@ -6,6 +6,7 @@ import {
 } from "@assistant-ui/react";
 import { useCallback, useRef, useState } from "react";
 import { attachmentUrl } from "../api/attachments";
+import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import type { Message } from "../api/sessions";
 import { createAttachmentAdapter } from "../lib/attachmentAdapter";
 import { useSendMessage } from "./useSendMessage";
@@ -16,12 +17,13 @@ const NO_MESSAGES: Message[] = [];
 
 const toThreadMessage = (
   sessionId: string,
-  { id, role, content, createdAt, attachments }: Message,
+  { id, role, content, createdAt, attachments, delegation }: Message,
 ): ThreadMessageLike => ({
   id,
   role,
   content,
   createdAt: new Date(createdAt),
+  metadata: { custom: { delegation } },
   attachments: attachments?.map(({ id: attachmentId, name, mediaType, file }) => ({
     id: attachmentId,
     type: "file",
@@ -53,6 +55,7 @@ export function useChatRuntime() {
   const unsentSessionId = useRef<string>(undefined);
   const upload = useUploadAttachments();
   const sendMessage = useSendMessage();
+  const [target, setTarget] = useState<ChatTarget>("auto");
   const [attachmentError, setAttachmentError] = useState<Error>();
   const [attachmentAdapter] = useState(() =>
     createAttachmentAdapter((reason) => setAttachmentError(new Error(reason))),
@@ -78,6 +81,7 @@ export function useChatRuntime() {
 
   const selectSession = (id: string | undefined) => {
     setAttachmentError(undefined);
+    setTarget("auto"); // 別の会話を、気づかないうちにClaudeへ送らないようにする
     setSessionId(id);
   };
 
@@ -100,7 +104,8 @@ export function useChatRuntime() {
       // 会話を切り替えると入力欄が作り直されるため、下書きを戻す必要がなくなってから切り替える。
       unsentSessionId.current = undefined;
       setSessionId((current) => current ?? id);
-      await sendMessage.send({ sessionId: id, text: textOf(message), attachments }).catch(() => {}); // 失敗はerrorとして表示する
+      const text = textOf(message);
+      await sendMessage.send({ sessionId: id, target, text, attachments }).catch(() => {}); // 失敗はerrorとして表示する
     },
     onCancel: async () => {
       if (sessionId) sendMessage.cancel(sessionId);
@@ -112,5 +117,9 @@ export function useChatRuntime() {
   const error =
     attachmentError ?? (sessionId ? null : createSession.error) ?? session.error ?? sendError;
 
-  return { runtime, sessionId, selectSession, error };
+  const answerDelegation = (messageId: string, answer: DelegationAnswer) => {
+    if (sessionId) sendMessage.answerDelegation(sessionId, messageId, answer).catch(() => {}); // 失敗はerrorとして表示する
+  };
+
+  return { runtime, sessionId, selectSession, target, setTarget, answerDelegation, error };
 }

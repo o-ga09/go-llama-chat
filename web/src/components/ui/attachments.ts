@@ -15,14 +15,17 @@ export const DropGuide = styled(
 
 export const AttachButton = styled(
   ComposerPrimitive.AddAttachment,
-  "mr-auto inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-bubble hover:text-ink",
+  "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-bubble hover:text-ink",
 );
 
 export const DraftList = styled("ul", "flex flex-wrap gap-3 px-4 pt-4");
 
 export const DraftItem = styled("li", "relative");
 
-export const DraftNote = styled("p", "px-4 pt-2 text-xs text-muted");
+export const DraftNote = styled(
+  "p",
+  "px-4 pt-2 text-xs text-muted data-[target=claude]:text-remote",
+);
 
 const thumbnail = "size-16 rounded-xl border border-line bg-sidebar object-cover";
 
