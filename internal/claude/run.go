@@ -320,6 +320,10 @@ func describe(tool string, input json.RawMessage) (label, code string) {
 	case "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch":
 		return "", ""
 	}
+	if server, name, ok := strings.Cut(strings.TrimPrefix(tool, "mcp__"), "__"); ok {
+		server = strings.ReplaceAll(strings.TrimPrefix(server, "claude_ai_"), "_", " ")
+		return server + " を使う", name
+	}
 	return tool, ""
 }
 

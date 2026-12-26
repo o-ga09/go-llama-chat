@@ -63,6 +63,7 @@ echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"
 echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}'
 echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"できました"}}}'
 echo "$@" > .args
+env > .environment
 `+resultLine)
 	task := manualTask("大文字にして")
 	task.Inputs = []Input{input("data.csv", "abc")}
@@ -99,6 +100,10 @@ echo "$@" > .args
 	args, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".args"))
 	require.NoError(t, err)
 	assert.Contains(t, string(args), "--permission-mode bypassPermissions --model opus --resume claude-0")
+	env, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".environment"))
+	require.NoError(t, err)
+	assert.Contains(t, string(env), "CLAUDE_CODE_ARTIFACT=1\n", "claude.aiのアーティファクトを読み書きできること")
+	assert.NotContains(t, string(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "アーティファクトも止まってしまうため、使わないこと")
 }
 
 func TestRun_Failures(t *testing.T) {
@@ -290,6 +295,17 @@ not json
 	require.NoError(t, err)
 	assert.Equal(t, "一二", reply)
 	assert.Equal(t, "一\n\n二", text.String())
+}
+
+func TestDescribe_MCPTools(t *testing.T) {
+	for tool, want := range map[string]string{
+		"mcp__claude-artifacts__list_files": "claude-artifacts を使う",
+		"mcp__claude_ai_Google_Drive__read": "Google Drive を使う",
+	} {
+		label, code := describe(tool, []byte(`{}`))
+		assert.Equal(t, want, label)
+		assert.Equal(t, tool[strings.LastIndex(tool, "__")+2:], code)
+	}
 }
 
 func TestDisplayModel(t *testing.T) {

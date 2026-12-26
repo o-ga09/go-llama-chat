@@ -103,6 +103,12 @@ system_prompt: |
 
 **AutoとBypass Permissionsでは、手元のモデル宛ての発言も、確認なしでAnthropicに送られることがあります。** 手元だけで完結させたいときは、設定で「手元のモデルでは難しいとき、Claudeに任せる」を外してください。
 
+### claude.aiのアーティファクトとコネクター
+
+claude.aiのアカウントでログインしていれば、アーティファクト（デザインやページなど）のURLを渡して、読ませたり直させたりできます。claude.aiで設定したコネクターも使えます。
+
+普段のClaude Codeに設定したMCPサーバー、スキル、プラグイン、`CLAUDE.md` は引き継ぎません。
+
 ### 安全のしくみ
 
 Claude Codeは、[goccy/go-linux](https://github.com/goccy/go-linux)がアプリの中で動かすLinuxで実行します。

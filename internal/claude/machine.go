@@ -101,8 +101,15 @@ func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program
 				"CLAUDE_CONFIG_DIR=" + guestConfigDir,
 				"IS_SANDBOX=1", // 隔離された環境だと伝え、rootでの実行を認めさせる
 				// 更新や統計の送信で、利用者に接続の許可を尋ねないようにする。
-				"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+				// まとめて止める CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC は、アーティファクトも止めてしまう。
+				"DISABLE_AUTOUPDATER=1",
+				"DISABLE_TELEMETRY=1",
+				"DISABLE_ERROR_REPORTING=1",
 				"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1",
+				// claude.aiのアーティファクト（デザインなど）は、-p では既定で使えない。
+				// 公式の資料にない指定なので、効かなくなったらClaude Codeの更新を疑うこと。
+				"CLAUDE_CODE_ARTIFACT=1",
+				"CLAUDE_CODE_ARTIFACT_AUTO_OPEN=0", // VMの中にはブラウザがない
 			}, proxyEnv()...),
 		},
 	})
