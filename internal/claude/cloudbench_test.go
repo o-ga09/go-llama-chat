@@ -65,7 +65,7 @@ func TestCloudBoot(t *testing.T) {
 	cloudbench.Report("boot.environment_loaded", nil)
 	l := benchLaunch(t, c)
 	cloudbench.Report("boot.linux_ready", nil)
-	require.NoError(t, l.ensureProcess(t.Context(), c.args(l, Settings{Mode: ModeBypass}), l.dir(), ""))
+	require.NoError(t, l.ensureProcess(t.Context(), c.args(l, Settings{Mode: ModeBypass}), l.dir(), "", func([]reportedCommand) {}))
 	require.NoError(t, l.proc.send(userMessage("ping")))
 	for line := range l.proc.lines {
 		if line.Type == "system" && line.Subtype == "init" {

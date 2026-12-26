@@ -3,6 +3,7 @@ import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import {
   type Claude,
   type ClaudeSettings,
+  type CommandList,
   type DelegationLogEntry,
   type HostGroup,
   isReady,
@@ -194,6 +195,8 @@ type Options = {
   onDelegate?: (reply: FakeReply, claude: Claude) => void;
   delegations?: DelegationLogEntry[];
   repositories?: LocalRepository[];
+  /** 使えるスラッシュコマンド。省略すると、まだ確かめていない状態になる。 */
+  commands?: CommandList;
   /** ブラウザが別のパソコンにあるときのログイン。コードの貼り付けを待つ。 */
   remoteLogin?: boolean;
 };
@@ -220,6 +223,7 @@ export class FakeApi {
   /** 直近の応答。 */
   reply?: FakeReply;
   readonly claude: Claude;
+  commands: CommandList;
   /** 直近の、提案への返事と接続の許可への返事。 */
   answer?: DelegationAnswer;
   accessAnswer?: { allow: boolean; remember: boolean };
@@ -256,6 +260,7 @@ export class FakeApi {
     this.onChat = options.onChat;
     this.onDelegate = options.onDelegate;
     this.claude = claude;
+    this.commands = options.commands ?? { commands: [], ready: false };
     this.delegations = delegations;
     this.repositories = options.repositories ?? [];
     this.remoteLogin = options.remoteLogin ?? false;
@@ -435,6 +440,7 @@ export class FakeApi {
         },
       ),
       http.get("/api/repositories", () => HttpResponse.json(this.repositories)),
+      http.get("/api/claude/commands", () => HttpResponse.json(this.commands)),
       http.post<never, FakeApi["warms"][number]>("/api/claude/warm", async ({ request }) => {
         this.warms.push(await request.json());
         return new HttpResponse(null, { status: 202 });

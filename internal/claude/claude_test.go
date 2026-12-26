@@ -37,7 +37,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "vault"), 0o700))
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+initializeScript+script), 0o700))
 	c.env.claudePath = filepath.Join(bin, "claude")
 	c.env.nativePath = c.env.claudePath
 	c.env.tools = nil
@@ -51,6 +51,13 @@ const (
 	readLine   = "read -r request\n" // 依頼を1つ受け取る
 	resultLine = `echo '{"type":"result","subtype":"success","is_error":false,"result":"できました"}'` + "\n"
 )
+
+// initializeScript は、起動した直後の問い合わせに、使えるコマンドを答える。ログインのときは問い合わせがない。
+const initializeScript = `case "$*" in *stream-json*)
+  read -r initialize
+  echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize","response":{"commands":[{"name":"review","description":"レビューする (user)","argumentHint":"[PR]","descriptionEnding":" (user)"},{"name":"compact","description":"会話を縮める","argumentHint":"","builtin":true},{"name":"clear","description":"消す","builtin":true},{"name":"color","description":"色を変える","builtin":true}]}}}' ;;
+esac
+`
 
 func manualTask(prompt string) Task {
 	return Task{SessionID: sessionID, Prompt: prompt, Settings: Settings{Mode: ModeManual}}
@@ -582,7 +589,7 @@ not json
 		text.WriteString(e.Text)
 	}}
 	p := &process{lines: make(chan streamLine)}
-	go p.read(t.Context(), strings.NewReader(stream))
+	go p.read(t.Context(), strings.NewReader(stream), nil)
 	for line := range p.lines {
 		parse.handle(line)
 	}

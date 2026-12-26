@@ -1,18 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import {
   answerAccess,
   type Claude,
   getClaude,
   importRepository,
+  isReady,
+  listCommands,
   listDelegations,
   listRepositories,
   loginClaude,
   saveWorkspaceFiles,
+  warmClaude,
 } from "../api/claude";
-import type { Message, Session } from "../api/sessions";
+import type { CodeRepository, Message, Session } from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
 const POLL_INTERVAL_MS = 1000;
+const COMMANDS_POLL_INTERVAL_MS = 2000;
 
 /** ダウンロードやブラウザでの認証は画面の外で進むため、その間だけ状況を確かめ続ける。 */
 const isWaiting = (claude: Claude | undefined) =>
@@ -86,6 +91,33 @@ export const useImportRepository = () =>
 
 export function useRepositories() {
   return useQuery({ queryKey: queryKeys.repositories, queryFn: listRepositories });
+}
+
+type CommandsInput = {
+  /** 「/」から始まる入力をしていること。 */
+  typing: boolean;
+  /** 宛先がClaudeであること。まだ一覧がなければ、作業環境を起動して確かめる。 */
+  toClaude: boolean;
+  sessionId: string | undefined;
+  repository: CodeRepository | undefined;
+};
+
+/** 使えるスラッシュコマンド。Claudeの準備ができていなければundefinedを返す。 */
+export function useCommands({ typing, toClaude, sessionId, repository }: CommandsInput) {
+  const { data: claude } = useClaude();
+  const enabled = typing && !!claude && isReady(claude);
+  const { data } = useQuery({
+    queryKey: queryKeys.commands(repository?.path, repository?.github),
+    queryFn: () => listCommands(repository),
+    enabled,
+    refetchInterval: ({ state }) =>
+      toClaude && state.data?.ready === false ? COMMANDS_POLL_INTERVAL_MS : false,
+  });
+  const unknown = enabled && toClaude && data?.ready === false;
+  useEffect(() => {
+    if (unknown) warmClaude({ sessionId, repository }).catch(() => {}); // 送信したときにも起動する
+  }, [unknown, sessionId, repository]);
+  return enabled ? data : undefined;
 }
 
 export function useDelegationLog() {

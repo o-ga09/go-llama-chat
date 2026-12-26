@@ -69,7 +69,9 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 		if err := c.transcripts.restore(context.Background(), resume, l.dir()); err != nil {
 			slog.Warn("warm up", "error", err)
 		}
-		if err := l.ensureProcess(l.gate.ctx, c.args(l, status.Settings), l.dir(), resume); err != nil {
+		if err := l.ensureProcess(l.gate.ctx, c.args(l, status.Settings), l.dir(), resume, func(reported []reportedCommand) {
+			c.saveCommands(repository, reported)
+		}); err != nil {
 			slog.Warn("warm up", "error", err)
 		}
 		w.l = l
