@@ -1,0 +1,49 @@
+import { AuiIf } from "@assistant-ui/react";
+import { ArrowUp, Square } from "lucide-react";
+import {
+  ComposerInput,
+  ComposerRoot,
+  ComposerToolbar,
+  Key,
+  ModelName,
+  SendButton,
+  Shortcut,
+  ShortcutHint,
+  StopButton,
+} from "../components/ui/composer";
+import { useModel } from "../hooks/useSessions";
+
+const modifierKey = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl";
+
+export function Composer({ placeholder }: { placeholder: string }) {
+  const model = useModel();
+  return (
+    <>
+      <ComposerRoot>
+        <ComposerInput aria-label="メッセージ" placeholder={placeholder} submitMode="ctrlEnter" minRows={2} maxRows={10} autoFocus />
+        <ComposerToolbar>
+          <ModelName>{model.data?.name}</ModelName>
+          <AuiIf condition={(s) => !s.thread.isRunning}>
+            <SendButton aria-label="送信">
+              <ArrowUp size={16} />
+            </SendButton>
+          </AuiIf>
+          <AuiIf condition={(s) => s.thread.isRunning}>
+            <StopButton aria-label="停止">
+              <Square size={12} fill="currentColor" />
+            </StopButton>
+          </AuiIf>
+        </ComposerToolbar>
+      </ComposerRoot>
+      <ShortcutHint>
+        <Shortcut>
+          <Key>Enter</Key> で改行
+        </Shortcut>
+        <Shortcut>
+          <Key>{modifierKey}</Key>
+          <Key>Enter</Key> で送信
+        </Shortcut>
+      </ShortcutHint>
+    </>
+  );
+}
