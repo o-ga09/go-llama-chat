@@ -4,61 +4,113 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { attachmentUrl } from "../api/attachments";
 import type { Message } from "../api/sessions";
+import { createAttachmentAdapter } from "../lib/attachmentAdapter";
 import { useSendMessage } from "./useSendMessage";
 import { useCreateSession, useSession } from "./useSessions";
+import { useUploadAttachments } from "./useUploadAttachments";
 
 const NO_MESSAGES: Message[] = [];
 
-const toThreadMessage = ({ id, role, content, createdAt }: Message): ThreadMessageLike => ({
+const toThreadMessage = (
+  sessionId: string,
+  { id, role, content, createdAt, attachments }: Message,
+): ThreadMessageLike => ({
   id,
   role,
   content,
   createdAt: new Date(createdAt),
+  attachments: attachments?.map(({ id: attachmentId, name, mediaType, file }) => ({
+    id: attachmentId,
+    type: "file",
+    name,
+    contentType: mediaType,
+    file,
+    status: { type: "complete" },
+    content: [{ type: "file", mimeType: mediaType, data: attachmentUrl(sessionId, attachmentId) }],
+  })),
 });
 
 const textOf = (message: AppendMessage) =>
   message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+
+const filesOf = (message: AppendMessage) =>
+  (message.attachments ?? []).flatMap(({ file }) => file ?? []);
+
+/** 送信前に失敗したときに投げると、入力欄に下書きと添付が戻る。 */
+const notSent = (message: string) => (cause: unknown) => {
+  throw Object.assign(new MessageNotSentError(message), { cause });
+};
 
 /** TanStack Queryのキャッシュを正本として、assistant-uiのランタイムにつなぐ。 */
 export function useChatRuntime() {
   // undefinedは、まだ保存されていない新しい会話を表す。
   const [sessionId, setSessionId] = useState<string>();
   const createSession = useCreateSession();
+  /** 作成したが、まだ発言を送れていない会話。 */
+  const unsentSessionId = useRef<string>(undefined);
+  const upload = useUploadAttachments();
   const sendMessage = useSendMessage();
+  const [attachmentError, setAttachmentError] = useState<Error>();
+  const [attachmentAdapter] = useState(() =>
+    createAttachmentAdapter((reason) => setAttachmentError(new Error(reason))),
+  );
   const isRunning = sessionId !== undefined && sendMessage.runningSessionIds.includes(sessionId);
   const session = useSession(sessionId, !isRunning);
 
   const ensureSession = async () => {
     if (sessionId) return sessionId;
-    try {
-      const created = await createSession.mutateAsync();
-      setSessionId(created.id);
-      return created.id;
-    } catch (cause) {
-      // 入力欄に下書きを戻させる。
-      throw Object.assign(new MessageNotSentError("会話を作成できませんでした"), { cause });
-    }
+    unsentSessionId.current ??= (
+      await createSession.mutateAsync().catch(notSent("会話を作成できませんでした"))
+    ).id;
+    return unsentSessionId.current;
   };
+
+  const uploadFiles = async (id: string, files: File[]) => {
+    if (files.length === 0) return [];
+    return upload.mutateAsync({ sessionId: id, files }).catch((cause: Error) => {
+      setAttachmentError(cause);
+      return notSent("ファイルを保存できませんでした")(cause);
+    });
+  };
+
+  const selectSession = (id: string | undefined) => {
+    setAttachmentError(undefined);
+    setSessionId(id);
+  };
+
+  // 関数が変わると全発言を変換し直すため、会話が変わるまで固定する。
+  const convertMessage = useCallback(
+    (message: Message) => toThreadMessage(sessionId ?? "", message),
+    [sessionId],
+  );
 
   const runtime = useExternalStoreRuntime({
     messages: session.data?.messages ?? NO_MESSAGES,
-    convertMessage: toThreadMessage,
+    convertMessage,
     isRunning,
+    isSendDisabled: upload.isPending,
     isLoading: session.isLoading,
     onNew: async (message) => {
+      setAttachmentError(undefined);
       const id = await ensureSession();
-      await sendMessage.send({ sessionId: id, text: textOf(message) }).catch(() => {}); // 失敗はerrorとして表示する
+      const attachments = await uploadFiles(id, filesOf(message));
+      // 会話を切り替えると入力欄が作り直されるため、下書きを戻す必要がなくなってから切り替える。
+      unsentSessionId.current = undefined;
+      setSessionId((current) => current ?? id);
+      await sendMessage.send({ sessionId: id, text: textOf(message), attachments }).catch(() => {}); // 失敗はerrorとして表示する
     },
     onCancel: async () => {
       if (sessionId) sendMessage.cancel(sessionId);
     },
-    adapters: { threadList: { threadId: sessionId } },
+    adapters: { threadList: { threadId: sessionId }, attachments: attachmentAdapter },
   });
 
   const sendError = sendMessage.failedSessionId === sessionId ? sendMessage.error : null;
-  const error = (sessionId ? null : createSession.error) ?? session.error ?? sendError;
+  const error =
+    attachmentError ?? (sessionId ? null : createSession.error) ?? session.error ?? sendError;
 
-  return { runtime, sessionId, selectSession: setSessionId, error };
+  return { runtime, sessionId, selectSession, error };
 }

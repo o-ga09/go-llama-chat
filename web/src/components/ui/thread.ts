@@ -24,9 +24,11 @@ export const ScrollToBottomButton = styled(
 
 export const UserMessageRoot = styled(MessagePrimitive.Root, "flex justify-end gap-3");
 
+export const UserBody = styled("div", "flex max-w-[80%] min-w-0 flex-col items-end gap-2");
+
 export const UserBubble = styled(
   "div",
-  "max-w-[80%] rounded-2xl bg-bubble px-4 py-3 leading-6 wrap-anywhere whitespace-pre-wrap",
+  "max-w-full rounded-2xl bg-bubble px-4 py-3 leading-6 wrap-anywhere whitespace-pre-wrap",
 );
 
 export const AssistantMessageRoot = styled(MessagePrimitive.Root, "flex gap-3");

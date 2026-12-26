@@ -2,17 +2,22 @@ import { generateId } from "@assistant-ui/react";
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { streamChat } from "../api/chat";
-import type { Message, Session } from "../api/sessions";
+import type { Attachment, Message, Session } from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
-type SendMessageInput = { sessionId: string; text: string };
+type SendMessageInput = { sessionId: string; text: string; attachments: Attachment[] };
 
 const mutationKey = ["sendMessage"];
 
-const newMessage = (role: Message["role"], content: string): Message => ({
+const newMessage = (
+  role: Message["role"],
+  content: string,
+  attachments?: Attachment[],
+): Message => ({
   id: generateId(),
   role,
   content,
+  attachments,
   createdAt: new Date().toISOString(),
 });
 
@@ -23,7 +28,7 @@ export function useSendMessage() {
 
   const { mutateAsync, error, variables } = useMutation({
     mutationKey,
-    mutationFn: async ({ sessionId, text }: SendMessageInput) => {
+    mutationFn: async ({ sessionId, text, attachments }: SendMessageInput) => {
       const queryKey = queryKeys.session(sessionId);
       const updateMessages = (update: (messages: Message[]) => Message[]) =>
         queryClient.setQueryData<Session>(
@@ -35,10 +40,11 @@ export function useSendMessage() {
       controllers.current.set(sessionId, controller);
       const reply = newMessage("assistant", "");
       await queryClient.cancelQueries({ queryKey });
-      updateMessages((messages) => [...messages, newMessage("user", text), reply]);
+      updateMessages((messages) => [...messages, newMessage("user", text, attachments), reply]);
 
       try {
-        const deltas = await streamChat({ sessionId, text, signal: controller.signal });
+        const { signal } = controller;
+        const deltas = await streamChat({ sessionId, text, attachments, signal });
         // 最初の発言でタイトルが決まるため、応答の完了を待たずに一覧へ反映する。
         void queryClient.invalidateQueries({ queryKey: queryKeys.sessionList });
         for await (const delta of deltas) {

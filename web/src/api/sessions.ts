@@ -1,10 +1,20 @@
 import { jsonBody, requestJson } from "./client";
 
+export type Attachment = {
+  id: string;
+  name: string;
+  mediaType: string;
+  /** 送信した直後だけ入る。サーバーが発言を保存するまで、添付は取得できない。 */
+  file?: File;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
   createdAt: string;
+  /** 添付があれば、contentは空のことがある。 */
+  attachments?: Attachment[];
 };
 
 export type SessionSummary = {

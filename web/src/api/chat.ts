@@ -1,8 +1,12 @@
+import { attachmentUrl } from "./attachments";
 import { jsonBody, request } from "./client";
+import type { Attachment } from "./sessions";
 
 export type ChatInput = {
   sessionId: string;
   text: string;
+  /** アップロード済みの添付。 */
+  attachments: Attachment[];
   signal: AbortSignal;
 };
 
@@ -19,12 +23,19 @@ type StreamEvent =
 export async function streamChat({
   sessionId,
   text,
+  attachments,
   signal,
 }: ChatInput): Promise<AsyncGenerator<string>> {
+  const files = attachments.map(({ id, name, mediaType }) => ({
+    type: "file",
+    mediaType,
+    filename: name,
+    url: attachmentUrl(sessionId, id),
+  }));
   const response = await request("/api/chat", {
     ...jsonBody("POST", {
       id: sessionId,
-      messages: [{ role: "user", parts: [{ type: "text", text }] }],
+      messages: [{ role: "user", parts: [...files, ...(text ? [{ type: "text", text }] : [])] }],
     }),
     signal,
   });

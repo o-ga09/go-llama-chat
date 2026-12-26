@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { attachmentUrl, uploadAttachment } from "../api/attachments";
 import { streamChat } from "../api/chat";
 import { createSession, getSession, listSessions } from "../api/sessions";
 import { server } from "../test/server";
@@ -12,7 +13,8 @@ function start(api: FakeApi) {
 
 async function chat(sessionId: string, text: string, signal = new AbortController().signal) {
   let reply = "";
-  for await (const delta of await streamChat({ sessionId, text, signal })) reply += delta;
+  for await (const delta of await streamChat({ sessionId, text, attachments: [], signal }))
+    reply += delta;
   return reply;
 }
 
@@ -43,7 +45,12 @@ describe("FakeApi", () => {
   it("途中で停止すると、届いた分だけが履歴に残る", async () => {
     const api = start(new FakeApi({ sessions: [sessionOf("s1", "会話")] }));
     const controller = new AbortController();
-    const deltas = await streamChat({ sessionId: "s1", text: "やあ", signal: controller.signal });
+    const deltas = await streamChat({
+      sessionId: "s1",
+      text: "やあ",
+      attachments: [],
+      signal: controller.signal,
+    });
     api.reply!.delta("途中");
     await deltas.next();
 
@@ -60,6 +67,16 @@ describe("FakeApi", () => {
     await chat(id, "最初\n補足");
     await chat(id, "続き");
     expect((await getSession(id)).title).toBe("最初");
+  });
+
+  it("同時にアップロードしたファイルを取り違えない", async () => {
+    start(new FakeApi({ sessions: [sessionOf("s1", "会話")] }));
+    const files = ["一", "二"].map((text) => new File([text], `${text}.txt`));
+
+    const uploaded = await Promise.all(files.map((file) => uploadAttachment("s1", file)));
+
+    const texts = uploaded.map(async ({ id }) => (await fetch(attachmentUrl("s1", id))).text());
+    expect(await Promise.all(texts)).toEqual(["一", "二"]);
   });
 
   it("一覧は更新の新しい順に並ぶ", async () => {

@@ -11,17 +11,26 @@ import {
   MessageActions,
   Pending,
   UserAvatarSlot,
+  UserBody,
   UserBubble,
   UserMessageRoot,
 } from "../components/ui/thread";
+import { MessageAttachments } from "./Attachments";
 import { AgentIcon, UserIcon } from "./Avatar";
 
 export function UserMessage() {
   return (
     <UserMessageRoot>
-      <UserBubble>
-        <MessagePrimitive.Parts />
-      </UserBubble>
+      <UserBody>
+        <AuiIf condition={(s) => s.message.role === "user" && !!s.message.attachments?.length}>
+          <MessageAttachments />
+        </AuiIf>
+        <AuiIf condition={(s) => hasText(s.message.content)}>
+          <UserBubble>
+            <MessagePrimitive.Parts />
+          </UserBubble>
+        </AuiIf>
+      </UserBody>
       <UserAvatarSlot>
         <UserIcon />
       </UserAvatarSlot>

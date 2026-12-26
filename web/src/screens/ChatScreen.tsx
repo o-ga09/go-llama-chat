@@ -1,6 +1,7 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, Paperclip } from "lucide-react";
 import { useState } from "react";
+import { AttachmentDropzone, DropGuide } from "../components/ui/attachments";
 import {
   Alert,
   AppShell,
@@ -28,32 +29,38 @@ export function ChatScreen() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <AppShell>
-        {sidebarOpen && (
-          <Sidebar
-            sessions={sessions}
-            selectedId={sessionId}
-            onSelect={(id) => {
-              selectSession(id);
-              if (!isWide()) setSidebarOpen(false); // 狭い画面では会話を覆っているため閉じる
-            }}
-            onClose={() => setSidebarOpen(false)}
-          />
-        )}
-        <MainPane>
-          {(sessionId || !sidebarOpen) && (
-            <PaneHeader>
-              {!sidebarOpen && (
-                <IconButton aria-label="サイドバーを開く" onClick={() => setSidebarOpen(true)}>
-                  <PanelLeft size={18} />
-                </IconButton>
-              )}
-              {title && <PaneTitle>{title}</PaneTitle>}
-            </PaneHeader>
+      <AttachmentDropzone>
+        <AppShell>
+          {sidebarOpen && (
+            <Sidebar
+              sessions={sessions}
+              selectedId={sessionId}
+              onSelect={(id) => {
+                selectSession(id);
+                if (!isWide()) setSidebarOpen(false); // 狭い画面では会話を覆っているため閉じる
+              }}
+              onClose={() => setSidebarOpen(false)}
+            />
           )}
-          {sessionId ? <Thread notice={notice} /> : <NewThread notice={notice} />}
-        </MainPane>
-      </AppShell>
+          <MainPane>
+            <DropGuide>
+              <Paperclip size={28} />
+              ここにドロップして添付
+            </DropGuide>
+            {(sessionId || !sidebarOpen) && (
+              <PaneHeader>
+                {!sidebarOpen && (
+                  <IconButton aria-label="サイドバーを開く" onClick={() => setSidebarOpen(true)}>
+                    <PanelLeft size={18} />
+                  </IconButton>
+                )}
+                {title && <PaneTitle>{title}</PaneTitle>}
+              </PaneHeader>
+            )}
+            {sessionId ? <Thread notice={notice} /> : <NewThread notice={notice} />}
+          </MainPane>
+        </AppShell>
+      </AttachmentDropzone>
     </AssistantRuntimeProvider>
   );
 }

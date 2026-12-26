@@ -1,5 +1,6 @@
 import { AuiIf } from "@assistant-ui/react";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, Paperclip, Square } from "lucide-react";
+import { AttachButton } from "../components/ui/attachments";
 import {
   ComposerInput,
   ComposerRoot,
@@ -12,6 +13,7 @@ import {
   StopButton,
 } from "../components/ui/composer";
 import { useModel } from "../hooks/useSessions";
+import { DraftAttachments } from "./Attachments";
 
 const modifierKey = navigator.userAgent.includes("Mac") ? "⌘" : "Ctrl";
 
@@ -20,6 +22,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
   return (
     <>
       <ComposerRoot>
+        <DraftAttachments />
         <ComposerInput
           aria-label="メッセージ"
           placeholder={placeholder}
@@ -29,6 +32,9 @@ export function Composer({ placeholder }: { placeholder: string }) {
           autoFocus
         />
         <ComposerToolbar>
+          <AttachButton aria-label="ファイルを添付" title="ファイルを添付">
+            <Paperclip size={16} />
+          </AttachButton>
           <ModelName>{model.data?.name}</ModelName>
           <AuiIf condition={(s) => !s.thread.isRunning}>
             <SendButton aria-label="送信">
