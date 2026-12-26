@@ -51,7 +51,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the last message must be a non-empty user message")
 		return
 	}
-	conversation, err := s.repo.Update(r.Context(), req.ID, func(s *session.Session) {
+	conversation, err := s.Sessions.Update(r.Context(), req.ID, func(s *session.Session) {
 		s.Append(session.RoleUser, prompt, time.Now())
 	})
 	if err != nil {
@@ -84,7 +84,7 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) generate(ctx context.Context, messages []session.Message, stream *uiMessageStream) (string, error) {
 	var reply strings.Builder
-	for token, err := range s.gen.Generate(ctx, messages) {
+	for token, err := range s.Generator.Generate(ctx, messages) {
 		if err != nil {
 			return reply.String(), err
 		}
@@ -98,7 +98,7 @@ func (s *server) saveReply(ctx context.Context, id, reply string) error {
 	if reply == "" {
 		return nil
 	}
-	_, err := s.repo.Update(ctx, id, func(s *session.Session) {
+	_, err := s.Sessions.Update(ctx, id, func(s *session.Session) {
 		s.Append(session.RoleAssistant, reply, time.Now())
 	})
 	return err

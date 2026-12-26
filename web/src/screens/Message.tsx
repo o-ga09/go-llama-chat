@@ -2,6 +2,7 @@ import { AuiIf, MessagePrimitive } from "@assistant-ui/react";
 import { Check, Copy } from "lucide-react";
 import remarkGfm from "remark-gfm";
 import {
+  AssistantBody,
   AssistantMessageRoot,
   CopyButton,
   CopyDone,
@@ -9,9 +10,11 @@ import {
   MarkdownText,
   MessageActions,
   Pending,
+  UserAvatarSlot,
   UserBubble,
   UserMessageRoot,
 } from "../components/ui/thread";
+import { AgentIcon, UserIcon } from "./Avatar";
 
 export function UserMessage() {
   return (
@@ -19,6 +22,9 @@ export function UserMessage() {
       <UserBubble>
         <MessagePrimitive.Parts />
       </UserBubble>
+      <UserAvatarSlot>
+        <UserIcon />
+      </UserAvatarSlot>
     </UserMessageRoot>
   );
 }
@@ -32,22 +38,27 @@ function AssistantText() {
 export function AssistantMessage() {
   return (
     <AssistantMessageRoot>
-      <AuiIf condition={(s) => s.message.status?.type === "running" && !hasText(s.message.content)}>
-        <Pending>応答を待っています…</Pending>
-      </AuiIf>
-      <MessagePrimitive.Parts components={{ Text: AssistantText }} />
-      <AuiIf condition={(s) => s.message.status?.type !== "running"}>
-        <MessageActions>
-          <CopyButton aria-label="応答をコピー">
-            <CopyIdle>
-              <Copy size={16} />
-            </CopyIdle>
-            <CopyDone>
-              <Check size={16} />
-            </CopyDone>
-          </CopyButton>
-        </MessageActions>
-      </AuiIf>
+      <AgentIcon />
+      <AssistantBody>
+        <AuiIf
+          condition={(s) => s.message.status?.type === "running" && !hasText(s.message.content)}
+        >
+          <Pending>応答を待っています…</Pending>
+        </AuiIf>
+        <MessagePrimitive.Parts components={{ Text: AssistantText }} />
+        <AuiIf condition={(s) => s.message.status?.type !== "running"}>
+          <MessageActions>
+            <CopyButton aria-label="応答をコピー">
+              <CopyIdle>
+                <Copy size={16} />
+              </CopyIdle>
+              <CopyDone>
+                <Check size={16} />
+              </CopyDone>
+            </CopyButton>
+          </MessageActions>
+        </AuiIf>
+      </AssistantBody>
     </AssistantMessageRoot>
   );
 }

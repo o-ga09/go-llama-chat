@@ -1,4 +1,5 @@
 import { http, HttpResponse } from "msw/http";
+import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
 import type { Message, Session } from "../api/sessions";
 
 const now = () => new Date().toISOString();
@@ -86,6 +87,8 @@ export class FakeReply {
 
 type Options = {
   sessions?: Session[];
+  /** 設定すると、画面にGoogle連携が現れる。 */
+  googleClientId?: string;
   /** 発言を受け取るたびに呼ばれる。省略した場合は、呼び出し側が reply を操作して応答を進める。 */
   onChat?: (reply: FakeReply, prompt: string) => void;
 };
@@ -100,15 +103,47 @@ export class FakeApi {
   /** 直近の応答。 */
   reply?: FakeReply;
   private readonly onChat: Options["onChat"];
+  private readonly googleClientId: string;
+  private readonly icons: Record<IconOwner, string> = { user: "", agent: "" };
+  private google?: GoogleAccount;
 
-  constructor({ sessions = [], onChat }: Options = {}) {
+  constructor({ sessions = [], googleClientId = "", onChat }: Options = {}) {
     this.sessions = sessions;
     this.onChat = onChat;
+    this.googleClientId = googleClientId;
+  }
+
+  private get profile(): Profile {
+    return {
+      user: { name: this.google?.name ?? "", icon: this.google?.picture || this.icons.user },
+      agent: { icon: this.icons.agent },
+      google: { clientId: this.googleClientId, linked: this.google !== undefined },
+    };
   }
 
   get handlers() {
     return [
       http.get("/api/model", () => HttpResponse.json({ name: "mock-model" })),
+      http.get("/api/profile", () => HttpResponse.json(this.profile)),
+      http.put<{ owner: IconOwner }, { icon: string }>(
+        "/api/profile/icons/:owner",
+        async ({ params, request }) => {
+          this.icons[params.owner] = (await request.json()).icon;
+          return HttpResponse.json(this.profile);
+        },
+      ),
+      http.delete<{ owner: IconOwner }>("/api/profile/icons/:owner", ({ params }) => {
+        this.icons[params.owner] = "";
+        return HttpResponse.json(this.profile);
+      }),
+      http.put<never, GoogleAccount>("/api/profile/google", async ({ request }) => {
+        this.google = await request.json();
+        return HttpResponse.json(this.profile);
+      }),
+      http.delete("/api/profile/google", () => {
+        this.google = undefined;
+        return HttpResponse.json(this.profile);
+      }),
       http.get("/api/sessions", () =>
         HttpResponse.json(this.sessions.toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
       ),

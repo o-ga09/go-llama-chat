@@ -21,6 +21,7 @@ import {
 } from "../components/ui/sidebar";
 import { usePinSession } from "../hooks/useSessions";
 import { relativeTime } from "../lib/relativeTime";
+import { ProfileMenu } from "./ProfileMenu";
 
 type Props = {
   sessions: SessionSummary[];
@@ -60,6 +61,7 @@ export function Sidebar({ sessions, selectedId, onSelect, onClose }: Props) {
           sessions={sessions.filter((s) => !s.pinned)}
         />
       </SidebarScroll>
+      <ProfileMenu />
     </SidebarRoot>
   );
 }

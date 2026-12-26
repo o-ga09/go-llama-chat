@@ -32,6 +32,13 @@ vi.stubGlobal(
   },
 );
 Element.prototype.scrollTo = () => {};
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+  this.dispatchEvent(new Event("close"));
+};
 window.matchMedia = (query: string) =>
   ({
     matches: true,

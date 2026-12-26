@@ -61,6 +61,16 @@ describe("App", () => {
     expect(api.sessions).toHaveLength(1);
   });
 
+  it("発言ごとに送信者のアイコンを表示する", async () => {
+    renderApp([sessionOf("s1", "会話", ["質問", "回答", "次の質問"])]);
+    await userEvent.click(await screen.findByRole("button", { name: /会話/ }));
+
+    await screen.findByText("次の質問");
+    const thread = within(screen.getByRole("main"));
+    expect(thread.getAllByRole("img", { name: "ユーザー" })).toHaveLength(2);
+    expect(thread.getAllByRole("img", { name: "エージェント" })).toHaveLength(1);
+  });
+
   it("ピン留めした会話はピン留め欄へ移る", async () => {
     renderApp([sessionOf("s1", "大事な会話")]);
 

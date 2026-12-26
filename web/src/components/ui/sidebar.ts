@@ -54,3 +54,12 @@ export const PinButton = styled(
   "button",
   "absolute top-1/2 right-2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:text-ink focus-visible:opacity-100 pointer-coarse:opacity-100",
 );
+
+export const SidebarFooter = styled("div", "shrink-0 border-t border-line p-2");
+
+export const ProfileButton = styled(
+  "button",
+  "flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-bubble data-[state=open]:bg-bubble [&>svg]:shrink-0 [&>svg]:text-muted",
+);
+
+export const ProfileName = styled("span", "min-w-0 flex-1 truncate font-medium");
