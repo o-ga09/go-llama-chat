@@ -23,6 +23,8 @@ type Delegate interface {
 	Status(ctx context.Context) (claude.Status, error)
 	Prepare()
 	Login(ctx context.Context, method claude.LoginMethod) (string, error)
+	// SubmitLoginCode は、認証の後に表示されたコードを渡し、ログインが終わるまで待つ。
+	SubmitLoginCode(ctx context.Context, code string) error
 	Logout(ctx context.Context) error
 	Run(ctx context.Context, task claude.Task, emit func(claude.Event)) (claude.Result, error)
 	// Warm は、次の発言に備えて作業環境を起動しておく。
@@ -741,6 +743,30 @@ func (s *server) loginClaude(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "ログインを始められませんでした。もう一度お試しください。")
 	default:
 		writeJSON(w, http.StatusOK, map[string]string{"url": page})
+	}
+}
+
+func (s *server) submitLoginCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	err := s.Delegate.SubmitLoginCode(r.Context(), req.Code)
+	switch {
+	case errors.Is(err, claude.ErrInvalidLoginCode):
+		writeError(w, http.StatusBadRequest, "コードが途中で切れています。「#」の後ろも含めて、すべてコピーしてください。")
+	case errors.Is(err, claude.ErrNotLoggingIn):
+		writeError(w, http.StatusConflict, "ログインの受け付けが終わっています。もう一度ログインしてください。")
+	case errors.Is(err, claude.ErrLoginRejected):
+		writeError(w, http.StatusUnprocessableEntity, "ログインできませんでした。コードの期限が切れたか、前のログインのものかもしれません。もう一度ログインしてください。")
+	case err != nil:
+		slog.Error("claude login", "error", err)
+		writeError(w, http.StatusBadGateway, "ログインできませんでした。もう一度ログインしてください。")
+	default:
+		s.writeClaude(w, r, http.StatusOK)
 	}
 }
 

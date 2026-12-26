@@ -52,6 +52,7 @@ COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/tools /opt/cache/go-
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/claude-code /opt/cache/go-llama-chat/claude-code
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/environment.json /opt/cache/go-llama-chat/
 COPY --from=build /out/server /usr/local/bin/server
-ENV GO_LLAMA_CHAT_ADDR=0.0.0.0:8080 GO_LLAMA_CHAT_VAULT=/home/app/vault
+# コンテナの中のlocalhostには、ブラウザが戻ってこられない。ログインでは、コードを貼り付けてもらう。
+ENV GO_LLAMA_CHAT_ADDR=0.0.0.0:8080 GO_LLAMA_CHAT_VAULT=/home/app/vault GO_LLAMA_CHAT_REMOTE_LOGIN=true
 EXPOSE 8080
 ENTRYPOINT ["server"]

@@ -49,6 +49,7 @@ type guest struct {
 //
 // パソコンの負荷が高いと、VMのネットワークの準備が間に合わずに失敗することがあるため、一度だけやり直す。
 func (c *Client) startMachine(g *gate, guest guest) (*machine, error) {
+	c.loadLogin()
 	m, err := c.boot(g, guest)
 	if err == nil || errors.Is(err, ErrNotReady) {
 		return m, err

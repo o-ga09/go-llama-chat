@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,9 +19,24 @@ import (
 )
 
 const (
-	loginTimeout    = 10 * time.Minute
-	loginURLTimeout = 30 * time.Second
-	openURLProgram  = "/usr/local/bin/open-url"
+	loginTimeout = 10 * time.Minute
+	// loginURLTimeout と loginCodeTimeout は、Claude Codeの応答を待つ時間。x86のホストでは数十秒かかる。
+	loginURLTimeout  = 2 * time.Minute
+	loginCodeTimeout = 2 * time.Minute
+	openURLProgram   = "/usr/local/bin/open-url"
+	maxLoginCode     = 4096
+)
+
+var (
+	// ErrInvalidLoginCode は、貼り付けたコードが途中で切れているなど、形が合わないことを表す。貼り直せる。
+	ErrInvalidLoginCode = errors.New("invalid login code")
+	// ErrNotLoggingIn は、コードを待っているログインがないことを表す。
+	ErrNotLoggingIn = errors.New("no login is waiting for a code")
+	// ErrLoginRejected は、コードが認められなかったことを表す。ログインを最初からやり直す必要がある。
+	ErrLoginRejected = errors.New("claude auth login did not accept the code")
+
+	loginCodePattern = regexp.MustCompile(`^[^\s#]+#[^\s#]+$`)
+	loginPagePattern = regexp.MustCompile(`(https://\S+)\s`)
 )
 
 // Account はClaudeへのログインの状況。
@@ -30,6 +47,8 @@ type Account struct {
 	Plan string `json:"plan,omitempty"`
 	// Pending は、ブラウザでの認証を待っていること。
 	Pending bool `json:"pending,omitempty"`
+	// NeedsCode は、認証の後に表示されるコードを SubmitLoginCode で渡す必要があること。
+	NeedsCode bool `json:"needsCode,omitempty"`
 }
 
 // LoginMethod はログインに使うアカウントの種類。
@@ -42,8 +61,11 @@ const (
 )
 
 type loginAttempt struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	stdin     io.Writer
+	needsCode bool
+	done      chan struct{}
+	err       error // doneが閉じた後に読む
 }
 
 // Claude Codeがログイン情報を保存するファイル。
@@ -58,6 +80,7 @@ func (c *Client) Account() Account {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	account.Pending = c.login != nil
+	account.NeedsCode = c.login != nil && c.login.needsCode
 	return account
 }
 
@@ -118,12 +141,15 @@ func (c *Client) Logout(ctx context.Context) error {
 	if err == nil && res.ExitCode != 0 {
 		err = fmt.Errorf("claude auth logout: exit code %d", res.ExitCode)
 	}
+	c.saveLogin()
 	return err
 }
 
 // Login はClaude Codeの /login と同じ、ブラウザでの認証を始め、開くべきURLを返す。
 //
 // 認証が終わると、ブラウザはlocalhostに戻ってくる。同じ番号のポートをVMの中へつないで受け取る。
+// ブラウザが別のパソコンにあると戻ってこられないので、代わりにコードを表示するページのURLを返す。
+// 表示されたコードは SubmitLoginCode に渡す。
 func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) {
 	if method != LoginClaude && method != LoginConsole {
 		return "", ErrInvalidSettings
@@ -133,14 +159,17 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 
 	loginCtx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	urls := make(chan string, 1)
+	found := func(page string) {
+		select {
+		case urls <- page:
+		default:
+		}
+	}
 	vm, err := c.startMachine(claudeOnlyGate(loginCtx), guest{programs: []linux.Program{{
 		Path: openURLProgram,
 		Run: func(_ context.Context, p *linux.Process) int {
-			if args := p.Args(); len(args) > 1 {
-				select {
-				case urls <- args[len(args)-1]:
-				default:
-				}
+			if args := p.Args(); len(args) > 1 && !c.remoteLogin {
+				found(args[len(args)-1])
 			}
 			return 0
 		},
@@ -151,7 +180,11 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 	}
 	cmd := vm.Command(vm.claude, "auth", "login", "--"+string(method))
 	cmd.Env = []string{"BROWSER=" + openURLProgram}
-	// 入力が終わると、コードの貼り付けをあきらめて終了する。使わないが、開いたままにする。
+	if c.remoteLogin {
+		// ブラウザに渡すURLはlocalhostに戻る。コードを表示するほうは、開かなかったときのために標準出力に出る。
+		cmd.Stdout = &pageFinder{found: found}
+	}
+	// 入力が終わると、コードの貼り付けをあきらめて終了する。使わないときも、開いたままにする。
 	stdin, err := cmd.StdinPipe()
 	if err == nil {
 		err = cmd.Start(loginCtx)
@@ -161,7 +194,7 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		return "", errors.Join(fmt.Errorf("start claude auth login: %w", err), vm.Close())
 	}
 
-	attempt := &loginAttempt{cancel: cancel, done: make(chan struct{})}
+	attempt := &loginAttempt{cancel: cancel, stdin: stdin, needsCode: c.remoteLogin, done: make(chan struct{})}
 	c.mu.Lock()
 	c.login = attempt
 	c.mu.Unlock()
@@ -174,6 +207,8 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		if err := errors.Join(waitErr, stdin.Close(), vm.Close()); err != nil && loginCtx.Err() == nil {
 			slog.Error("claude login", "error", err)
 		}
+		attempt.err = waitErr
+		c.saveLogin()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.login == attempt {
@@ -183,7 +218,12 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 
 	select {
 	case raw := <-urls:
-		if err := publishCallback(vm, raw); err != nil {
+		if c.remoteLogin {
+			_, err = trustedLoginPage(raw)
+		} else {
+			err = publishCallback(vm, raw)
+		}
+		if err != nil {
 			cancel()
 			return "", err
 		}
@@ -197,6 +237,56 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		cancel()
 		return "", ctx.Err()
 	}
+}
+
+// SubmitLoginCode は、認証の後に表示されたコードをClaude Codeに渡し、ログインが終わるまで待つ。
+func (c *Client) SubmitLoginCode(ctx context.Context, code string) error {
+	c.mu.Lock()
+	attempt := c.login
+	c.mu.Unlock()
+	if attempt == nil || !attempt.needsCode {
+		return ErrNotLoggingIn
+	}
+	// 途中で切れたコードを渡すと、Claude Codeは終わらずに待ち続ける。
+	code = strings.TrimSpace(code)
+	if len(code) > maxLoginCode || !loginCodePattern.MatchString(code) {
+		return ErrInvalidLoginCode
+	}
+	if _, err := io.WriteString(attempt.stdin, code+"\n"); err != nil {
+		attempt.cancel()
+		return fmt.Errorf("send the login code: %w", err)
+	}
+	select {
+	case <-attempt.done:
+		if attempt.err != nil {
+			return ErrLoginRejected
+		}
+		return nil
+	case <-time.After(loginCodeTimeout):
+		attempt.cancel()
+		return errors.New("claude auth login did not answer to the code")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// pageFinder は、Claude Codeの出力から、最初に現れたURLを探す。
+type pageFinder struct {
+	found func(page string)
+	seen  []byte
+	done  bool
+}
+
+func (w *pageFinder) Write(p []byte) (int, error) {
+	if w.done {
+		return len(p), nil
+	}
+	w.seen = append(w.seen, p...)
+	if m := loginPagePattern.FindSubmatch(w.seen); m != nil {
+		w.done, w.seen = true, nil
+		w.found(string(m[1]))
+	}
+	return len(p), nil
 }
 
 // publishCallback は、ログインページのURLを確かめ、戻り先のポートをこのパソコンにも開く。
@@ -213,19 +303,31 @@ func publishCallback(vm *machine, raw string) error {
 }
 
 func callbackPort(raw string) (string, error) {
+	page, err := trustedLoginPage(raw)
+	if err != nil {
+		return "", err
+	}
+	callback, err := url.Parse(page.Query().Get("redirect_uri"))
+	if err != nil || callback.Hostname() != "localhost" || callback.Port() == "" {
+		return "", errors.New("unexpected login page")
+	}
+	return callback.Port(), nil
+}
+
+// trustedLoginPage は、Anthropicのページであることを確かめる。
+func trustedLoginPage(raw string) (*url.URL, error) {
 	page, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("parse login page: %w", err)
+		return nil, fmt.Errorf("parse login page: %w", err)
 	}
 	host := page.Hostname()
 	trusted := slices.ContainsFunc([]string{"claude.ai", "claude.com", "anthropic.com"}, func(domain string) bool {
 		return host == domain || strings.HasSuffix(host, "."+domain)
 	})
-	callback, err := url.Parse(page.Query().Get("redirect_uri"))
-	if err != nil || page.Scheme != "https" || !trusted || callback.Hostname() != "localhost" || callback.Port() == "" {
-		return "", errors.New("unexpected login page")
+	if page.Scheme != "https" || !trusted {
+		return nil, errors.New("unexpected login page")
 	}
-	return callback.Port(), nil
+	return page, nil
 }
 
 func (c *Client) cancelLogin() {

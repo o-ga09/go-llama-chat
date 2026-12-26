@@ -84,6 +84,12 @@ func (d *fakeDelegate) Login(_ context.Context, method claude.LoginMethod) (stri
 	return "https://claude.com/login?method=" + string(method), nil
 }
 
+func (d *fakeDelegate) SubmitLoginCode(_ context.Context, code string) error {
+	return map[string]error{
+		"good#state": nil, "good": claude.ErrInvalidLoginCode, "late#state": claude.ErrNotLoggingIn, "wrong#state": claude.ErrLoginRejected,
+	}[code]
+}
+
 func (d *fakeDelegate) Run(ctx context.Context, task claude.Task, emit func(claude.Event)) (claude.Result, error) {
 	d.mu.Lock()
 	d.tasks = append(d.tasks, task)
@@ -542,6 +548,22 @@ func TestClaudeAPI(t *testing.T) {
 	status, _, body = do(t, "POST", f.url+"/api/claude/login", `{"method":"claudeai"}`)
 	assert.Equal(t, 200, status)
 	assert.JSONEq(t, `{"url":"https://claude.com/login?method=claudeai"}`, body)
+	for _, tt := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"正常系: 完了した後の状況を返す", `{"code":"good#state"}`, `"loggedIn":true`, 200},
+		{"異常系: 途中で切れたコード", `{"code":"good"}`, "すべてコピー", 400},
+		{"異常系: ログインの途中ではない", `{"code":"late#state"}`, "もう一度ログイン", 409},
+		{"異常系: 認められなかったコード", `{"code":"wrong#state"}`, "もう一度ログイン", 422},
+		{"異常系: JSONではない", `code`, "invalid request body", 400},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			status, _, body := do(t, "POST", f.url+"/api/claude/login/code", tt.body)
+			assert.Equal(t, tt.status, status)
+			assert.Contains(t, body, tt.want)
+		})
+	}
 	f.delegate.ready = false
 	status, _, _ = do(t, "POST", f.url+"/api/claude/login", `{"method":"claudeai"}`)
 	assert.Equal(t, 409, status)

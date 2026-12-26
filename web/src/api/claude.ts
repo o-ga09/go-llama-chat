@@ -26,7 +26,15 @@ export type Claude = {
     totalBytes?: number;
     failed?: boolean;
   };
-  account: { loggedIn: boolean; email?: string; plan?: string; pending?: boolean };
+  account: {
+    loggedIn: boolean;
+    email?: string;
+    plan?: string;
+    /** ブラウザでの認証を待っている。 */
+    pending?: boolean;
+    /** 認証の後に表示されるコードを、画面に貼り付けてもらう。 */
+    needsCode?: boolean;
+  };
   settings: ClaudeSettings;
   /** settings.allowedHosts の表示用の名前。 */
   allowedHosts: HostGroup[];
@@ -65,6 +73,10 @@ export const updateClaudeSettings = (settings: ClaudeSettings) =>
 /** ログインを始め、ブラウザで開くURLを受け取る。 */
 export const loginClaude = (method: LoginMethod) =>
   requestJson<{ url: string }>("/api/claude/login", jsonBody("POST", { method }));
+
+/** 認証の後に表示されたコードを渡し、ログインが終わるのを待つ。 */
+export const submitLoginCode = (code: string) =>
+  requestJson<Claude>("/api/claude/login/code", jsonBody("POST", { code }));
 
 export const logoutClaude = () => requestJson<Claude>("/api/claude/login", { method: "DELETE" });
 

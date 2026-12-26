@@ -7,12 +7,15 @@ import {
   type LoginMethod,
   logoutClaude,
   prepareClaude,
+  submitLoginCode,
   updateClaudeSettings,
 } from "../api/claude";
 import { Actions, PrimaryButton, SecondaryButton } from "../components/ui/delegation";
 import { Alert } from "../components/ui/layout";
 import {
   ClaudeSections,
+  CodeForm,
+  CodeInput,
   DownloadProgress,
   ModeDot,
   ModeNote,
@@ -124,15 +127,25 @@ function EnvironmentRow({ environment, onPrepare }: EnvironmentRowProps) {
 
 type AccountRowProps = { account: Claude["account"]; onLogout: () => void };
 
-/** Claude Codeの /login と同じく、ブラウザで認証する。 */
+/**
+ * Claude Codeの /login と同じく、ブラウザで認証する。
+ * サーバーが別のパソコンにあると認証の結果が届かないため、表示されたコードを貼り付けてもらう。
+ */
 function AccountRow({ account, onLogout }: AccountRowProps) {
-  const { mutateAsync: login, isPending, error } = useLoginClaude();
+  const { mutateAsync: login, isPending, error: loginError } = useLoginClaude();
+  const code = useUpdateClaude();
   const [page, setPage] = useState<string>();
+  const error = loginError ?? code.error;
 
   const start = async (method: LoginMethod) => {
+    code.reset();
     // 応答を待ってから開くとポップアップとして止められるため、先に空のタブを開いておく。
     const tab = window.open("", "_blank");
-    if (tab) tab.opener = null;
+    if (tab) {
+      tab.opener = null;
+      // クラウドでは、作業環境の起動に数十秒かかる。
+      tab.document.body.textContent = "ログイン画面を準備しています…";
+    }
     try {
       const { url } = await login(method);
       setPage(url);
@@ -161,7 +174,9 @@ function AccountRow({ account, onLogout }: AccountRowProps) {
         <SettingTitle>アカウント</SettingTitle>
         {account.pending ? (
           <SettingsNote>
-            ブラウザでの認証を待っています。
+            {account.needsCode
+              ? "開いたページで認証し、表示されたコードを貼り付けてください。"
+              : "ブラウザでの認証を待っています。"}
             {page && (
               <TextLink href={page} target="_blank" rel="noreferrer">
                 開かないときはこちら
@@ -174,16 +189,55 @@ function AccountRow({ account, onLogout }: AccountRowProps) {
         {error && <Alert role="alert">{error.message}</Alert>}
       </SettingText>
       <Actions>
-        <PrimaryButton disabled={isPending} onClick={() => start("claudeai")}>
-          {account.pending ? "やり直す" : "Claudeにログイン"}
-        </PrimaryButton>
+        {account.pending ? (
+          <SecondaryButton disabled={isPending} onClick={() => start("claudeai")}>
+            やり直す
+          </SecondaryButton>
+        ) : (
+          <PrimaryButton disabled={isPending} onClick={() => start("claudeai")}>
+            Claudeにログイン
+          </PrimaryButton>
+        )}
         {!account.pending && (
           <SecondaryButton disabled={isPending} onClick={() => start("console")}>
             APIの従量課金を使う
           </SecondaryButton>
         )}
       </Actions>
+      {account.needsCode && (
+        <LoginCodeForm
+          key={page} // やり直したら、前のコードを消す
+          disabled={code.isPending || isPending}
+          onSubmit={(value) => code.mutate(() => submitLoginCode(value))}
+        />
+      )}
     </SettingRow>
+  );
+}
+
+type LoginCodeFormProps = { disabled: boolean; onSubmit: (code: string) => void };
+
+function LoginCodeForm({ disabled, onSubmit }: LoginCodeFormProps) {
+  const [code, setCode] = useState("");
+  return (
+    <CodeForm
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit(code.trim());
+      }}
+    >
+      <CodeInput
+        aria-label="ログインのコード"
+        placeholder="コードを貼り付け"
+        autoComplete="off"
+        spellCheck={false}
+        value={code}
+        onChange={(event) => setCode(event.target.value)}
+      />
+      <PrimaryButton type="submit" disabled={disabled || !code.trim()}>
+        ログインを完了
+      </PrimaryButton>
+    </CodeForm>
   );
 }
 

@@ -38,7 +38,9 @@ var (
 //
 // 手元の設定をVMから書き換えられないように、見せるのではなく写す。スキルはシンボリックリンクで
 // 管理されていることが多いので、リンク先の中身を写す。変わっていないファイルは写し直さない。
-func syncHome(source, target string) error {
+//
+// keepMode なら、確認の仕方も写す。別のマシンに送るときに使う。
+func syncHome(source, target string, keepMode bool) error {
 	if source == "" {
 		return nil
 	}
@@ -55,7 +57,7 @@ func syncHome(source, target string) error {
 	for _, item := range homeItems {
 		errs = append(errs, mirror(filepath.Join(source, item), filepath.Join(target, item), nil))
 	}
-	errs = append(errs, syncMarketplaces(source, target), syncSettings(source, target), relocatePlugins(source, target))
+	errs = append(errs, syncMarketplaces(source, target), syncSettings(source, target, keepMode), relocatePlugins(source, target))
 	return errors.Join(errs...)
 }
 
@@ -155,12 +157,16 @@ func mirror(source, target string, parents []string) error {
 	return errors.Join(errs...)
 }
 
+var (
+	secretNames    = []string{".env", ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+	secretSuffixes = []string{".pem", ".key", ".p12", ".pfx"}
+)
+
 // isSecretFile は、秘密を入れることの多い名前かを返す。
 func isSecretFile(name string) bool {
 	lower := strings.ToLower(name)
-	return lower == ".env" || strings.HasPrefix(lower, ".env.") && !strings.HasSuffix(lower, ".example") ||
-		strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".key") || strings.Contains(lower, "credentials") ||
-		lower == ".netrc" || lower == ".npmrc" || lower == ".pypirc"
+	return slices.Contains(secretNames, lower) || slices.Contains(secretSuffixes, filepath.Ext(lower)) ||
+		strings.HasPrefix(lower, ".env.") && !strings.HasSuffix(lower, ".example") || strings.Contains(lower, "credentials")
 }
 
 func mirrorFile(source, target string, info fs.FileInfo) error {
@@ -192,10 +198,10 @@ func mirrorFile(source, target string, info fs.FileInfo) error {
 	return os.Chtimes(target, info.ModTime(), info.ModTime())
 }
 
-func syncSettings(source, target string) error {
+func syncSettings(source, target string, keepMode bool) error {
 	data, err := os.ReadFile(filepath.Join(source, "settings.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return os.RemoveAll(filepath.Join(target, "settings.json"))
 	}
 	if err != nil {
 		return err
@@ -215,7 +221,9 @@ func syncSettings(source, target string) error {
 	if raw, ok := all["permissions"]; ok {
 		var permissions map[string]json.RawMessage
 		if json.Unmarshal(raw, &permissions) == nil {
-			delete(permissions, "defaultMode") // このアプリの設定で決める
+			if !keepMode {
+				delete(permissions, "defaultMode") // このアプリの設定で決める
+			}
 			delete(permissions, "additionalDirectories")
 			kept["permissions"] = permissions
 		}

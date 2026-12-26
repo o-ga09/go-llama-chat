@@ -42,8 +42,26 @@ type mcpServer struct {
 	Env     map[string]string `json:"env"`
 }
 
-// readMCPServers は、~/.claude.json から利用者全体のMCPサーバーを読む。
+// readMCPServers は、~/.claude.json から利用者全体のMCPサーバーを読み、環境変数を展開する。
 func readMCPServers(file string) map[string]mcpServer {
+	servers := decodeMCPServers(file)
+	for name, s := range servers {
+		s.URL, s.Command = expandEnv(s.URL), expandEnv(s.Command)
+		for i := range s.Args {
+			s.Args[i] = expandEnv(s.Args[i])
+		}
+		for key := range s.Headers {
+			s.Headers[key] = expandEnv(s.Headers[key])
+		}
+		for key := range s.Env {
+			s.Env[key] = expandEnv(s.Env[key])
+		}
+		servers[name] = s
+	}
+	return servers
+}
+
+func decodeMCPServers(file string) map[string]mcpServer {
 	var config struct {
 		Servers map[string]mcpServer `json:"mcpServers"`
 	}
@@ -54,16 +72,6 @@ func readMCPServers(file string) map[string]mcpServer {
 	for name, s := range config.Servers {
 		if !serverNamePattern.MatchString(name) || name == approvalServer || s.URL == "" && s.Command == "" {
 			continue
-		}
-		s.URL, s.Command = expandEnv(s.URL), expandEnv(s.Command)
-		for i := range s.Args {
-			s.Args[i] = expandEnv(s.Args[i])
-		}
-		for key := range s.Headers {
-			s.Headers[key] = expandEnv(s.Headers[key])
-		}
-		for key := range s.Env {
-			s.Env[key] = expandEnv(s.Env[key])
 		}
 		servers[name] = s
 	}

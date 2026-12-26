@@ -79,6 +79,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/claude/environment", s.prepareClaude)
 	mux.HandleFunc("PUT /api/claude/settings", s.putClaudeSettings)
 	mux.HandleFunc("POST /api/claude/login", s.loginClaude)
+	mux.HandleFunc("POST /api/claude/login/code", s.submitLoginCode)
 	mux.HandleFunc("DELETE /api/claude/login", s.logoutClaude)
 	mux.HandleFunc("GET /api/profile", s.getProfile)
 	mux.HandleFunc("PUT /api/profile/icons/{owner}", s.putIcon)

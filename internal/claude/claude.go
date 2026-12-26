@@ -41,6 +41,12 @@ type Config struct {
 	// RepoStore は、GitHubから取得したリポジトリを保存しておく場所。ディスクが残らない環境で、
 	// オブジェクトストレージをマウントしたフォルダーなどを指定する。空なら使わない。
 	RepoStore string
+	// Store は、ログイン情報と、SaveHome で保存した普段の設定を置く場所。RepoStoreと同じく、ディスクが
+	// 残らない環境で使う。指定すると、UserDirとUserMCPの代わりに、保存した設定を使う。空なら使わない。
+	Store string
+	// RemoteLogin は、ブラウザが別のパソコンで動いていること。認証の後に表示されるコードを、
+	// 画面に貼り付けてもらう。
+	RemoteLogin bool
 	// GitHubToken は、GitHubへの通信に付け足すトークンを返す。
 	GitHubToken func(ctx context.Context) (string, error)
 }
@@ -88,6 +94,12 @@ type Client struct {
 	mirrors   sync.Mutex
 	repos     *repositories
 
+	remoteLogin bool
+	saved       savedState
+	homeMu      sync.Mutex // 普段の設定を写す間、ほかの作業に触れさせない
+	stop        chan struct{}
+	background  sync.WaitGroup
+
 	mu      sync.Mutex
 	login   *loginAttempt
 	running map[string]bool // 作業中の会話
@@ -112,6 +124,10 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Store != "" {
+		home := filepath.Join(cfg.DataDir, "saved-home")
+		cfg.UserDir, cfg.UserMCP = filepath.Join(home, ".claude"), filepath.Join(home, ".claude.json")
+	}
 	c := &Client{
 		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
 		Log:        newLog(cfg.Vault),
@@ -127,6 +143,13 @@ func New(cfg Config) (*Client, error) {
 		repos:      newRepositories(filepath.Join(cfg.DataDir, "repositories")),
 		running:    map[string]bool{},
 		lives:      map[string]*live{},
+
+		remoteLogin: cfg.RemoteLogin,
+		saved:       savedState{dir: cfg.Store},
+		stop:        make(chan struct{}),
+	}
+	if err := c.openSaved(); err != nil {
+		return nil, errors.Join(err, c.env.close(), c.Workspaces.close())
 	}
 	c.repos.clean(time.Now())
 	return c, nil
@@ -147,9 +170,14 @@ func PrepareEnvironment(ctx context.Context, cfg Config) error {
 func (c *Client) Close() error {
 	c.cancelLogin()
 	c.mu.Lock()
+	if !c.closed {
+		close(c.stop)
+	}
 	c.closed = true
 	c.mu.Unlock()
 	c.closeIdle()
+	c.background.Wait()
+	c.saveLogin()
 	return errors.Join(c.env.close(), c.Workspaces.close())
 }
 
