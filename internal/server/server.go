@@ -44,20 +44,10 @@ func New(repo session.Repository, gen Generator, static fs.FS) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
-	mux.Handle("/", staticHandler(static))
+	mux.Handle("/", http.FileServerFS(static))
 
 	// 認証がないため、他サイトのページからローカルのAPIを操作されるのを防ぐ。
 	return http.NewCrossOriginProtection().Handler(mux)
-}
-
-func staticHandler(static fs.FS) http.Handler {
-	if _, err := fs.Stat(static, "index.html"); err != nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "Web UI is not built. Run `npm ci && npm run build` in web/ and rebuild the server.",
-				http.StatusServiceUnavailable)
-		})
-	}
-	return http.FileServerFS(static)
 }
 
 func (s *server) getModel(w http.ResponseWriter, _ *http.Request) {

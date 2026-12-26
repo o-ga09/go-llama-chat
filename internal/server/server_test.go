@@ -278,20 +278,8 @@ func TestCrossOriginWriteIsRejected(t *testing.T) {
 }
 
 func TestStatic(t *testing.T) {
-	t.Run("正常系: ビルド済みUIを配信する", func(t *testing.T) {
-		f := newFixture(t, &fakeGenerator{})
-		status, _, body := do(t, "GET", f.url+"/", "")
-		assert.Equal(t, 200, status)
-		assert.Contains(t, body, "app")
-	})
-
-	t.Run("異常系: 未ビルドならビルド方法を案内する", func(t *testing.T) {
-		repo, err := session.NewVaultRepository(t.TempDir())
-		require.NoError(t, err)
-		srv := httptest.NewServer(server.New(repo, &fakeGenerator{}, fstest.MapFS{}))
-		defer srv.Close()
-		status, _, body := do(t, "GET", srv.URL+"/", "")
-		assert.Equal(t, 503, status)
-		assert.Contains(t, body, "npm run build")
-	})
+	f := newFixture(t, &fakeGenerator{})
+	status, _, body := do(t, "GET", f.url+"/", "")
+	assert.Equal(t, 200, status)
+	assert.Contains(t, body, "app")
 }

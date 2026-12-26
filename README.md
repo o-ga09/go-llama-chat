@@ -32,6 +32,8 @@ http://127.0.0.1:8080 を開きます。
 
 ## 開発
 
+UIをバイナリに埋め込むため、`web/dist` がないと `cmd/server` はコンパイルできません。先に「起動」の手順でUIを一度ビルドしてください。
+
 ```sh
 go run ./cmd/server -vault ~/path/to/vault  # APIサーバー
 cd web && npm run dev                       # http://localhost:5173 （/api は8080番へ中継）

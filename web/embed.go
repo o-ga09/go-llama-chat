@@ -6,12 +6,12 @@ import (
 	"io/fs"
 )
 
-// UIが未ビルドでもGoのコンパイルが通るよう、dist/.gitkeep だけをコミットしている。
+// distはコミットしていないため、先に npm run build を実行しないとコンパイルできない。
 //
 //go:embed all:dist
 var dist embed.FS
 
-// Dist はビルド済みUIのルートを返す。未ビルドの場合は index.html を含まない。
+// Dist はビルド済みUIのルートを返す。
 func Dist() fs.FS {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {
