@@ -1,0 +1,118 @@
+#!/bin/bash
+# Cloud Runで、自分だけが開けるサービスとして動かす。
+#
+#   export PROJECT_ID=<GCPプロジェクト>
+#   ./scripts/cloudrun.sh setup    レジストリとサービスアカウントを作る（最初に1回だけ）
+#   gh auth token | ./scripts/cloudrun.sh token
+#                                  GitHubのトークンをSecret Managerに保存する（任意）
+#   ./scripts/cloudrun.sh build    イメージを手元で作る（GCPには触らない）
+#   ./scripts/cloudrun.sh deploy   イメージを作って送り、サービスを更新する
+#   ./scripts/cloudrun.sh open     このパソコンの http://127.0.0.1:8080 で開けるようにする
+#   ./scripts/cloudrun.sh clean    setup、token、deploy で作ったものを消す
+#
+# 東京以外で動かすなら、REGION も指定する。APIの有効化など、プロジェクト全体の設定は変えない。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+REGION=${REGION:-asia-northeast1}
+NAME=go-llama-chat
+SECRET=$NAME-github-token
+LOCAL_IMAGE=$NAME:local
+
+say() { printf '\n== %s\n' "$*" >&2; }
+die() { echo "$*" >&2; exit 1; }
+gc() { gcloud --project "$PROJECT_ID" --quiet "$@"; }
+need_project() {
+  [ -n "${PROJECT_ID:-}" ] || die "PROJECT_ID を指定してください"
+  IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/$NAME/server:latest
+  ACCOUNT=$NAME@$PROJECT_ID.iam.gserviceaccount.com
+}
+need_apis() {
+  local enabled api
+  enabled=$(gc services list --enabled --format='value(config.name)')
+  for api in "$@"; do
+    grep -qx "$api.googleapis.com" <<< "$enabled" ||
+      die "$api.googleapis.com が無効です。有効にするなら: gcloud services enable $api.googleapis.com --project $PROJECT_ID"
+  done
+}
+
+# 作ったばかりのサービスアカウントは、使えるようになるまで少しかかることがある。
+retry() {
+  local i
+  for i in 1 2 3; do
+    "$@" && return
+    echo "10秒後にやり直します（$i/3）" >&2
+    sleep 10
+  done
+  return 1
+}
+
+build() {
+  say "イメージを作る"
+  docker build --platform linux/amd64 --provenance=false --sbom=false -t "$LOCAL_IMAGE" .
+}
+
+setup() {
+  need_project
+  need_apis run artifactregistry iam
+  say "非公開のレジストリとサービスアカウント"
+  gc artifacts repositories describe "$NAME" --location "$REGION" > /dev/null 2>&1 ||
+    gc artifacts repositories create "$NAME" --location "$REGION" --repository-format docker
+  # プロジェクトの権限は何も付けない。使ってよいものだけを、token のように1つずつ許可する。
+  gc iam service-accounts describe "$ACCOUNT" > /dev/null 2>&1 ||
+    gc iam service-accounts create "$NAME" --display-name "$NAME"
+}
+
+token() {
+  need_project
+  need_apis secretmanager
+  [ ! -t 0 ] || die "トークンは標準入力で渡してください。例: gh auth token | $0 token"
+  local value
+  value=$(cat)
+  [ -n "$value" ] || die "トークンが空です"
+  say "GitHubのトークンを保存する"
+  gc secrets describe "$SECRET" > /dev/null 2>&1 || gc secrets create "$SECRET" --replication-policy automatic
+  printf %s "$value" | gc secrets versions add "$SECRET" --data-file=-
+  retry gc secrets add-iam-policy-binding "$SECRET" --member "serviceAccount:$ACCOUNT" \
+    --role roles/secretmanager.secretAccessor > /dev/null
+  say "次の deploy から使います"
+}
+
+deploy() {
+  need_project
+  build
+  say "イメージを送る（初回は1GBほど）"
+  docker tag "$LOCAL_IMAGE" "$IMAGE"
+  docker push "$IMAGE"
+
+  local secrets=--clear-secrets url status
+  if gc secrets describe "$SECRET" > /dev/null 2>&1; then secrets=--set-secrets=GH_TOKEN=$SECRET:latest; fi
+  say "サービスを更新する（非公開）"
+  # 会話の排他制御がプロセスの中にあるため、2台以上では動かさない。
+  retry gc run deploy "$NAME" --region "$REGION" --image "$IMAGE" \
+    --cpu 1 --memory 1Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
+    --service-account "$ACCOUNT" --no-allow-unauthenticated "$secrets"
+
+  url=$(gc run services describe "$NAME" --region "$REGION" --format 'value(status.url)')
+  status=$(curl -sS -o /dev/null -w '%{http_code}' "$url/api/model")
+  [ "$status" = 403 ] || die "認証なしのアクセスを断りませんでした（${status}）。公開されていないかを確かめてください: $url"
+  say "認証なしでは開けないことを確かめました。開くには: $0 open"
+}
+
+open() {
+  need_project
+  gc run services proxy "$NAME" --region "$REGION" --port "${PORT:-8080}"
+}
+
+clean() {
+  need_project
+  gc run services delete "$NAME" --region "$REGION" || true
+  gc artifacts repositories delete "$NAME" --location "$REGION" || true
+  gc secrets delete "$SECRET" || true
+  gc iam service-accounts delete "$ACCOUNT" || true
+}
+
+case "${1:-}" in
+setup | token | build | deploy | open | clean) "$1" ;;
+*) sed -n '2,15s/^# \{0,1\}//p' "scripts/$(basename "$0")"; exit 2 ;;
+esac

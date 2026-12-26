@@ -1,0 +1,11 @@
+# 秘密や大きなファイルが紛れ込まないように、ビルドに使うものだけを渡す。
+*
+!cmd
+!internal
+!web
+!go.mod
+!go.sum
+web/dist
+web/node_modules
+**/.env*
+**/*.gguf
