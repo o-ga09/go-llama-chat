@@ -65,8 +65,10 @@ describe("App", () => {
     renderApp([sessionOf("s1", "会話", ["質問", "回答", "次の質問"])]);
     await userEvent.click(await screen.findByRole("button", { name: /会話/ }));
 
-    expect(await screen.findAllByRole("img", { name: "ユーザー" })).toHaveLength(2);
-    expect(screen.getAllByRole("img", { name: "エージェント" })).toHaveLength(1);
+    await screen.findByText("次の質問");
+    const thread = within(screen.getByRole("main"));
+    expect(thread.getAllByRole("img", { name: "ユーザー" })).toHaveLength(2);
+    expect(thread.getAllByRole("img", { name: "エージェント" })).toHaveLength(1);
   });
 
   it("ピン留めした会話はピン留め欄へ移る", async () => {

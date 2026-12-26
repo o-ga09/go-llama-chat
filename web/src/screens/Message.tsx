@@ -1,8 +1,7 @@
 import { AuiIf, MessagePrimitive } from "@assistant-ui/react";
-import { Check, Copy, Cpu, User } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import remarkGfm from "remark-gfm";
 import {
-  AgentAvatar,
   AssistantBody,
   AssistantMessageRoot,
   CopyButton,
@@ -11,10 +10,11 @@ import {
   MarkdownText,
   MessageActions,
   Pending,
-  UserAvatar,
+  UserAvatarSlot,
   UserBubble,
   UserMessageRoot,
 } from "../components/ui/thread";
+import { AgentIcon, UserIcon } from "./Avatar";
 
 export function UserMessage() {
   return (
@@ -22,9 +22,9 @@ export function UserMessage() {
       <UserBubble>
         <MessagePrimitive.Parts />
       </UserBubble>
-      <UserAvatar role="img" aria-label="ユーザー">
-        <User size={18} />
-      </UserAvatar>
+      <UserAvatarSlot>
+        <UserIcon />
+      </UserAvatarSlot>
     </UserMessageRoot>
   );
 }
@@ -38,9 +38,7 @@ function AssistantText() {
 export function AssistantMessage() {
   return (
     <AssistantMessageRoot>
-      <AgentAvatar role="img" aria-label="エージェント">
-        <Cpu size={18} />
-      </AgentAvatar>
+      <AgentIcon />
       <AssistantBody>
         <AuiIf
           condition={(s) => s.message.status?.type === "running" && !hasText(s.message.content)}

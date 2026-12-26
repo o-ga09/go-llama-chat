@@ -33,12 +33,8 @@ export const AssistantMessageRoot = styled(MessagePrimitive.Root, "flex gap-3");
 
 export const AssistantBody = styled("div", "min-w-0 flex-1 space-y-2 pt-0.5");
 
-const avatar = "inline-flex size-8 shrink-0 items-center justify-center rounded-full";
-
-export const AgentAvatar = styled("span", `${avatar} bg-accent-soft text-accent`);
-
-/** 吹き出しの1行目と高さの中心を揃える。 */
-export const UserAvatar = styled("span", `${avatar} mt-2 bg-bubble text-muted`);
+/** 吹き出しの1行目と、アイコンの高さの中心を揃える。 */
+export const UserAvatarSlot = styled("div", "mt-2 shrink-0");
 
 export const MarkdownText = styled(MarkdownTextPrimitive, "markdown");
 
