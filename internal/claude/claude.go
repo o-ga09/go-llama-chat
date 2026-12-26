@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 var (
@@ -26,6 +27,8 @@ type Config struct {
 	Vault string
 	// ConfigDir にはClaude Codeのログイン情報と会話を置く。Vaultは同期されることがあるため、別の場所にする。
 	ConfigDir string
+	// DataDir には、会話をまたいで使うリポジトリの複製と、会話ごとの作業フォルダーを置く。
+	DataDir string
 	// CacheDir にはダウンロードしたClaude CodeとLinuxを置く。
 	CacheDir string
 	// HostClaude は、すでに入っていてVMの中でも動くClaude Code。空なら、専用のものをダウンロードする。
@@ -59,6 +62,7 @@ func DefaultConfig(vault string) (Config, error) {
 	return Config{
 		Vault:       vault,
 		ConfigDir:   filepath.Join(config, "go-llama-chat", "claude"),
+		DataDir:     filepath.Join(config, "go-llama-chat"),
 		CacheDir:    filepath.Join(cache, "go-llama-chat"),
 		HostClaude:  findHostClaude(),
 		UserDir:     filepath.Join(home, ".claude"),
@@ -82,6 +86,7 @@ type Client struct {
 	repoStore string
 	githubURL string // テストで差し替える
 	mirrors   sync.Mutex
+	repos     *repositories
 
 	mu      sync.Mutex
 	account *Account // nilなら未確認
@@ -108,7 +113,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{
+	c := &Client{
 		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
 		Log:        newLog(cfg.Vault),
 		Workspaces: workspaces,
@@ -120,9 +125,12 @@ func New(cfg Config) (*Client, error) {
 		mcpConfig:  cfg.UserMCP,
 		repoStore:  cfg.RepoStore,
 		githubURL:  "https://github.com/",
+		repos:      newRepositories(filepath.Join(cfg.DataDir, "repositories")),
 		running:    map[string]bool{},
 		lives:      map[string]*live{},
-	}, nil
+	}
+	c.repos.clean(time.Now())
+	return c, nil
 }
 
 // PrepareEnvironment は、作業に必要なものをダウンロードし終えるまで待つ。

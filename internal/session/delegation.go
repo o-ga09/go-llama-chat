@@ -76,6 +76,8 @@ type CodeRepository struct {
 	Path string `json:"path,omitempty"`
 	// GitHub は「所有者/名前」。
 	GitHub string `json:"github,omitempty"`
+	// Tree は、この会話の作業フォルダーの名前。最初の作業の後に決まる。
+	Tree string `json:"tree,omitempty"`
 }
 
 // DelegationRepository は、作業した後のリポジトリの状態。

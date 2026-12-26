@@ -79,7 +79,7 @@ func (c *Client) readAccount(ctx context.Context) (Account, error) {
 }
 
 func (c *Client) exec(ctx context.Context, args ...string) (linux.Result, error) {
-	vm, err := c.startMachine(claudeOnlyGate(ctx), "")
+	vm, err := c.startMachine(claudeOnlyGate(ctx), guest{})
 	if err != nil {
 		return linux.Result{}, err
 	}
@@ -113,7 +113,7 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 
 	loginCtx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	urls := make(chan string, 1)
-	vm, err := c.startMachine(claudeOnlyGate(loginCtx), "", linux.Program{
+	vm, err := c.startMachine(claudeOnlyGate(loginCtx), guest{programs: []linux.Program{{
 		Path: openURLProgram,
 		Run: func(_ context.Context, p *linux.Process) int {
 			if args := p.Args(); len(args) > 1 {
@@ -124,7 +124,7 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 			}
 			return 0
 		},
-	})
+	}}})
 	if err != nil {
 		cancel()
 		return "", err

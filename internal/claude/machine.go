@@ -31,29 +31,38 @@ const (
 type machine struct {
 	*linux.Machine
 	claude  string // VMの中でのClaude Codeのパス
+	repo    *shared
 	closers []io.Closer
 	once    sync.Once
 	err     error
 }
 
-// startMachine はVMを起動する。workDir が空なら作業場所を渡さない。
+// guest は、VMに見せるもの。
+type guest struct {
+	// workDir が空なら、作業場所も道具も渡さない。
+	workDir  string
+	repo     *shared
+	programs []linux.Program
+}
+
+// startMachine はVMを起動する。
 //
 // パソコンの負荷が高いと、VMのネットワークの準備が間に合わずに失敗することがあるため、一度だけやり直す。
-func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program) (*machine, error) {
-	m, err := c.boot(g, workDir, programs)
+func (c *Client) startMachine(g *gate, guest guest) (*machine, error) {
+	m, err := c.boot(g, guest)
 	if err == nil || errors.Is(err, ErrNotReady) {
 		return m, err
 	}
 	slog.Warn("start linux again", "error", err)
-	return c.boot(g, workDir, programs)
+	return c.boot(g, guest)
 }
 
-func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *machine, err error) {
+func (c *Client) boot(g *gate, guest guest) (_ *machine, err error) {
 	image, claudePath, err := c.env.files()
 	if err != nil {
 		return nil, err
 	}
-	m := &machine{claude: path.Join(guestClaudeDir, filepath.Base(claudePath))}
+	m := &machine{repo: guest.repo, claude: path.Join(guestClaudeDir, filepath.Base(claudePath))}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, m.Close())
@@ -77,7 +86,18 @@ func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *mac
 	}
 	mounts := []linux.Mount{claudeMount, configMount}
 	workingDir := "/"
-	if workDir != "" {
+	if guest.repo != nil {
+		repoMount, err := mount(guestRepoDir, guest.repo.sharedDir(), false)
+		if err != nil {
+			return nil, err
+		}
+		inboxMount, err := mount(guestInboxDir, guest.repo.inboxDir(), true)
+		if err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, repoMount, inboxMount)
+	}
+	if guest.workDir != "" {
 		toolsMount, err := mount(guestToolsDir, c.env.toolsDir(), true)
 		if err != nil {
 			return nil, err
@@ -92,7 +112,7 @@ func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *mac
 			return nil, err
 		}
 		mounts = append(mounts, toolsMount, cacheMount)
-		workMount, err := mount(guestWorkDir, workDir, false)
+		workMount, err := mount(guestWorkDir, guest.workDir, false)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +149,7 @@ func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *mac
 	m.Machine, err = linux.New(linux.Config{
 		Image:    image,
 		Mounts:   mounts,
-		Programs: programs,
+		Programs: guest.programs,
 		Network:  g.network(network),
 		Limits:   linux.Limits{MemoryBytes: memoryBytes},
 		CPU:      cpu,
@@ -168,7 +188,7 @@ func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *mac
 	if err != nil {
 		return nil, fmt.Errorf("start linux: %w", err)
 	}
-	if workDir != "" {
+	if guest.workDir != "" {
 		res, err := m.Exec(g.ctx, "sh", "-c", setupScript(c.env.tools)+c.gitScript(g.ctx))
 		if err != nil || res.ExitCode != 0 {
 			return nil, errors.Join(fmt.Errorf("set up linux: exit code %d: %s", res.ExitCode, res.Stderr), err)

@@ -29,6 +29,8 @@ type Delegate interface {
 	Warm(ctx context.Context, sessionID, resume string, repository *session.CodeRepository) error
 	Repositories() []claude.LocalRepository
 	ValidateRepository(r session.CodeRepository) error
+	// CanImport は、手元に取り込めるコミットがあるかを返す。
+	CanImport(sessionID string, r session.CodeRepository) bool
 	ImportBranches(ctx context.Context, sessionID string, r session.CodeRepository) ([]string, error)
 }
 
@@ -315,6 +317,18 @@ func (run *delegationRun) save() {
 	}
 }
 
+// saveTree は、作業フォルダーの名前を会話に記録する。アプリを起動し直しても、同じ場所で続けられる。
+func (run *delegationRun) saveTree(tree string) {
+	_, err := run.Sessions.Update(context.Background(), run.conversation.ID, func(s *session.Session) {
+		if s.Repository != nil {
+			s.Repository.Tree = tree
+		}
+	})
+	if err != nil {
+		slog.Error("save worktree name", "session", run.conversation.ID, "error", err)
+	}
+}
+
 // ask は接続の許可を画面で尋ね、返事を待つ。
 func (run *delegationRun) ask(ctx context.Context, group claude.HostGroup) bool {
 	run.asking.Lock()
@@ -362,6 +376,9 @@ func (run *delegationRun) end(ctx context.Context, result claude.Result, err err
 	d.DurationMS += time.Since(run.startedAt).Milliseconds()
 	if result.Repository != nil {
 		d.Repository = result.Repository
+	}
+	if result.Tree != "" && result.Tree != run.conversation.Repository.Tree {
+		run.saveTree(result.Tree)
 	}
 	unfinished := session.StepFailed
 	taskErr, isTaskErr := errors.AsType[*claude.TaskError](err)
@@ -568,6 +585,9 @@ func (s *server) warmClaude(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if req.Repository != nil {
+		req.Repository.Tree = ""
+	}
 	resume, repository := "", req.Repository
 	if req.SessionID != "" {
 		conversation, err := s.Sessions.Get(r.Context(), req.SessionID)
@@ -601,7 +621,7 @@ func (s *server) importRepository(w http.ResponseWriter, r *http.Request) {
 	branches, err := s.Delegate.ImportBranches(r.Context(), conversation.ID, *conversation.Repository)
 	switch {
 	case errors.Is(err, claude.ErrFileNotFound), errors.Is(err, claude.ErrRepository):
-		writeError(w, http.StatusNotFound, "取り込めるコミットがありません。アプリを終了すると、取り込んでいない変更は消えます。")
+		writeError(w, http.StatusNotFound, "取り込めるコミットがありません")
 		return
 	case err != nil:
 		slog.Error("import branches", "error", err)
@@ -639,8 +659,8 @@ func (s *server) refresh(conversation *session.Session) {
 		for i := range d.Files {
 			d.Files[i].Expired = !hasFiles
 		}
-		if d.Repository != nil && !hasFiles {
-			d.Repository.Importable = false
+		if d.Repository != nil && conversation.Repository != nil {
+			d.Repository.Importable = d.Repository.Commits > 0 && s.Delegate.CanImport(conversation.ID, *conversation.Repository)
 		}
 	}
 }

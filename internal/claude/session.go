@@ -41,6 +41,7 @@ type live struct {
 	cancel context.CancelFunc
 	proc   *process // 起動していなければnil
 	broken bool     // 応答しなくなり、使い続けられない
+	tree   string   // リポジトリの作業フォルダーの名前
 	// 以下は Client.mu で守る。
 	busy     bool
 	lastUsed time.Time
@@ -85,7 +86,35 @@ func (c *Client) acquire(sessionID string) (*live, error) {
 }
 
 // start は作業環境を起動する。会話に割り当てるには assign を呼ぶ。
-func (c *Client) start(workDir string, settings Settings) (*live, error) {
+// repositoryがあれば、会話をまたいで使う複製から、treeKeyの作業フォルダーを用意する。
+func (c *Client) start(ctx context.Context, workDir, treeKey string, repository *session.CodeRepository, settings Settings) (*live, error) {
+	if repository == nil {
+		return c.launch(guest{workDir: workDir}, settings)
+	}
+	source, mirror, err := c.repositorySource(ctx, *repository)
+	if err != nil {
+		return nil, err
+	}
+	repo := c.repos.open(*repository)
+	defer c.repos.acquire(repo)()
+	state, err := repo.prepare(ctx, source, mirror, treeKey)
+	if err != nil {
+		return nil, err
+	}
+	l, err := c.launch(guest{workDir: workDir, repo: &repo}, settings)
+	if err != nil {
+		return nil, err
+	}
+	l.tree = treeKey
+	state.Trees[treeKey] = treeState{UsedAt: time.Now(), Dirty: state.Trees[treeKey].Dirty}
+	if err := errors.Join(repo.attach(ctx, l.vm, treeKey), repo.saveState(state)); err != nil {
+		l.close()
+		return nil, err
+	}
+	return l, nil
+}
+
+func (c *Client) launch(guest guest, settings Settings) (*live, error) {
 	// 一部を写せなくても、作業はできる。
 	if err := syncHome(c.userDir, c.configDir); err != nil {
 		slog.Warn("copy claude settings", "error", err)
@@ -94,7 +123,7 @@ func (c *Client) start(workDir string, settings Settings) (*live, error) {
 	g := newGate(ctx, settings)
 	g.dial, g.trusted, g.github = c.dial, pluginHosts(c.configDir), c.github
 	g.gateway = newGateway(ctx, g, readMCPServers(c.mcpConfig))
-	vm, err := c.startMachine(g, workDir)
+	vm, err := c.startMachine(g, guest)
 	if err != nil {
 		g.gateway.close()
 		cancel()
@@ -337,7 +366,10 @@ func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply
 }
 
 // workspaceNote は、前の作業の続きを頼むときに、環境の何が残っているかを伝える。
-func workspaceNote(hasFiles bool) string {
+func workspaceNote(hasFiles, repository bool) string {
+	if repository && !hasFiles {
+		return "（環境を起動し直しました。リポジトリの変更は残っていますが、/work に置いたファイルと、追加で入れたソフトは消えています）\n\n"
+	}
 	if hasFiles {
 		return "（環境を起動し直しました。作業フォルダーのファイルは残っていますが、追加で入れたソフトは消えています）\n\n"
 	}

@@ -54,13 +54,15 @@ func (d *fakeDelegate) ValidateRepository(r session.CodeRepository) error {
 	return nil
 }
 
+func (d *fakeDelegate) CanImport(_ string, r session.CodeRepository) bool { return r.Tree == "tree-1" }
+
 func (d *fakeDelegate) ImportBranches(_ context.Context, _ string, r session.CodeRepository) ([]string, error) {
 	return []string{"claude/feature/x"}, d.ValidateRepository(r)
 }
 
 func newFakeDelegate(t *testing.T, vault string) *fakeDelegate {
 	t.Helper()
-	client, err := claude.New(claude.Config{Vault: vault, ConfigDir: t.TempDir(), CacheDir: t.TempDir()})
+	client, err := claude.New(claude.Config{Vault: vault, ConfigDir: t.TempDir(), DataDir: t.TempDir(), CacheDir: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return &fakeDelegate{Client: client, ready: true}
@@ -499,7 +501,7 @@ func TestClaudeAPI(t *testing.T) {
 func TestRepository(t *testing.T) {
 	f := newFixture(t, &fakeGenerator{tokens: []string{"手元の応答"}})
 	f.delegate.run = func(context.Context, claude.Task, func(claude.Event)) (claude.Result, error) {
-		return claude.Result{Repository: &session.DelegationRepository{Name: "app", Branch: "feature/x", Commits: 1, Importable: true}}, nil
+		return claude.Result{Repository: &session.DelegationRepository{Name: "app", Branch: "feature/x", Commits: 1, Importable: true}, Tree: "tree-1"}, nil
 	}
 	withRepository := func(target, id, path string) string {
 		var body map[string]any
@@ -523,9 +525,10 @@ func TestRepository(t *testing.T) {
 	assert.Equal(t, "feature/x", reply.Delegation.Repository.Branch)
 	do(t, "POST", f.url+"/api/chat", chatTo("claude", s.ID, "続き"))
 	require.Len(t, f.delegate.tasks, 2)
-	for _, task := range f.delegate.tasks {
-		assert.Equal(t, &session.CodeRepository{Path: localRepository}, task.Repository, "続きでも同じリポジトリを使うこと")
-	}
+	assert.Equal(t, &session.CodeRepository{Path: localRepository}, f.delegate.tasks[0].Repository)
+	assert.Equal(t, &session.CodeRepository{Path: localRepository, Tree: "tree-1"}, f.delegate.tasks[1].Repository, "続きでも同じ作業フォルダーを使うこと")
+	_, _, body = do(t, "GET", f.url+"/api/sessions/"+s.ID, "")
+	assert.Equal(t, 2, strings.Count(body, `"importable":true`), "アプリを起動し直した後も、取り込めること")
 
 	status, _, body = do(t, "POST", f.url+"/api/sessions/"+s.ID+"/messages/"+reply.ID+"/repository", "")
 	require.Equal(t, 200, status)

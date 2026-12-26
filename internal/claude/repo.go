@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,15 +20,6 @@ import (
 
 // ErrRepository は、指定したリポジトリを使えないことを表す。
 var ErrRepository = errors.New("repository is not available")
-
-const (
-	// baseRef は、作業を始めたときのコミットを覚えておく参照。
-	baseRef = "refs/go-llama-chat/base"
-	// bundleFile は、作業したブランチをVMから受け取るためのファイル。
-	bundleFile = ".go-llama-chat.bundle"
-	// importPrefix は、手元のリポジトリに取り込むブランチの名前の先頭。
-	importPrefix = "claude/"
-)
 
 var githubName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
@@ -74,6 +63,9 @@ func (c *Client) Repositories() []LocalRepository {
 
 // ValidateRepository は、一覧にある手元のリポジトリか、GitHubの「所有者/名前」だけを認める。
 func (c *Client) ValidateRepository(r session.CodeRepository) error {
+	if r.Tree != "" && !sessionIDPattern.MatchString(r.Tree) {
+		return ErrRepository
+	}
 	switch {
 	case r.Path != "" && r.GitHub == "":
 		if slices.ContainsFunc(c.Repositories(), func(l LocalRepository) bool { return l.Path == r.Path }) {
@@ -87,72 +79,26 @@ func (c *Client) ValidateRepository(r session.CodeRepository) error {
 	return ErrRepository
 }
 
-func repositoryDir(r session.CodeRepository) string {
+// repositoryName は、画面とフォルダーに使う名前。
+func repositoryName(r session.CodeRepository) string {
 	if r.Path != "" {
 		return safeFileName(filepath.Base(r.Path))
 	}
 	return safeFileName(filepath.Base(r.GitHub))
 }
 
-// checkout は、リポジトリの独立した複製を作業場所に置く。すでにあれば何もしない。
-//
-// worktreeにすると、VMの中から元のリポジトリの中身が必要になる。複製なら、VMの中で何が起きても
-// 元のリポジトリは変わらない。オブジェクトは手元から写すので、ダウンロードはしない。
-func (c *Client) checkout(ctx context.Context, sessionID string, r session.CodeRepository) error {
-	if err := c.ValidateRepository(r); err != nil {
-		return err
-	}
-	dir, err := c.Workspaces.dir(sessionID)
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(dir, repositoryDir(r))
-	if _, err := os.Lstat(target); err == nil {
-		return nil
-	}
-	source, remote := r.Path, ""
-	if source == "" {
-		if source, err = c.mirror(ctx, r.GitHub); err != nil {
-			return err
-		}
-	}
-	if remote, err = hostGit(ctx, source, nil, "remote", "get-url", "origin"); err != nil {
-		remote = "" // リモートのないリポジトリ
-	}
-	// VMが見ているフォルダーの外で作り終えてから移す。途中のものに、VMの中から手を加えさせない。
-	tmp, err := os.MkdirTemp(c.Workspaces.root, ".checkout-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-	clone := filepath.Join(tmp, "repo")
-	if _, err := hostGit(ctx, tmp, nil, "clone", "--quiet", "--local", "--no-hardlinks", "--origin", "source", source, clone); err != nil {
-		return err
-	}
-	steps := [][]string{
-		{"remote", "remove", "source"},
-		{"update-ref", baseRef, "HEAD"},
-	}
-	if remote = strings.TrimSpace(remote); remote != "" {
-		steps = append(steps, []string{"remote", "add", "origin", remote})
-		if r.Path != "" {
-			steps = append(steps, []string{"fetch", "--quiet", "--no-tags", source, "+refs/remotes/origin/*:refs/remotes/origin/*"})
-		}
-	}
-	for _, args := range steps {
-		if _, err := hostGit(ctx, clone, nil, args...); err != nil && args[0] != "update-ref" { // コミットがまだないリポジトリもある
-			return err
-		}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	return os.Rename(clone, target)
-}
-
 // hostGit は、ホストのgitを実行する。
 func hostGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	return runGit(ctx, dir, env, "", args...)
+}
+
+func hostGitInput(ctx context.Context, dir, input string, args ...string) (string, error) {
+	return runGit(ctx, dir, nil, input, args...)
+}
+
+func runGit(ctx context.Context, dir string, env []string, input string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
 	cmd.Env = append(cmd.Env, env...)
@@ -163,6 +109,18 @@ func hostGit(ctx context.Context, dir string, env []string, args ...string) (str
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, stderr)
 	}
 	return string(out), nil
+}
+
+// repositorySource は、複製の元にするリポジトリのパスを返す。mirrorは、GitHubから取得したものであること。
+func (c *Client) repositorySource(ctx context.Context, r session.CodeRepository) (path string, mirror bool, err error) {
+	if err := c.ValidateRepository(r); err != nil {
+		return "", false, err
+	}
+	if r.Path != "" {
+		return r.Path, false, nil
+	}
+	path, err = c.mirror(ctx, r.GitHub)
+	return path, true, err
 }
 
 // mirror は、GitHubのリポジトリを手元に写し、そのパスを返す。2回目からは差分だけを取得する。
@@ -251,79 +209,4 @@ func storeBundle(ctx context.Context, mirror, saved string) error {
 	}
 	defer func() { _ = f.Close() }()
 	return atomicfile.WriteFrom(saved, f)
-}
-
-// inspectScript は、作業後のリポジトリの状態を1行ずつ出し、ブランチを1つのファイルにまとめる。
-//
-// VMの中で手を加えられたリポジトリをホストのgitで開くと、設定に書かれたコマンドを実行してしまう
-// ことがある。必ずVMの中で調べ、ホストではデータとしてだけ扱う。
-const inspectScript = `cd "$1" || exit 1
-git rev-parse --abbrev-ref HEAD
-git rev-list --count HEAD --not ` + baseRef + ` 2>/dev/null || echo 0
-git status --porcelain | wc -l
-rm -f "../$2"
-if [ "$(git rev-list --count --branches --not ` + baseRef + ` 2>/dev/null)" != 0 ]; then git bundle create --quiet "../$2" --branches --not ` + baseRef + `; fi`
-
-func (l *live) inspect(ctx context.Context, r session.CodeRepository) (*session.DelegationRepository, error) {
-	res, err := l.vm.Exec(ctx, "sh", "-c", inspectScript, "sh", guestWorkDir+"/"+repositoryDir(r), bundleFile)
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-	if res.ExitCode != 0 || len(lines) < 3 {
-		return nil, fmt.Errorf("inspect repository: exit code %d: %s", res.ExitCode, res.Stderr)
-	}
-	commits, _ := strconv.Atoi(strings.TrimSpace(lines[1]))
-	uncommitted, _ := strconv.Atoi(strings.TrimSpace(lines[2]))
-	return &session.DelegationRepository{
-		Name: repositoryDir(r), Branch: lines[0], Commits: commits, Uncommitted: uncommitted, Importable: r.Path != "" && commits > 0,
-	}, nil
-}
-
-// ImportBranches は、作業したブランチを手元のリポジトリに「claude/<名前>」として取り込み、その名前を返す。
-// 作業中のファイルや、今のブランチは変えない。
-func (c *Client) ImportBranches(ctx context.Context, sessionID string, r session.CodeRepository) ([]string, error) {
-	if r.Path == "" {
-		return nil, ErrRepository
-	}
-	if err := c.ValidateRepository(r); err != nil {
-		return nil, err
-	}
-	src, err := c.Workspaces.Open(sessionID, bundleFile)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = src.Close() }()
-	tmp, err := os.CreateTemp("", "bundle-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, err = io.Copy(tmp, src)
-	if err := errors.Join(err, tmp.Close()); err != nil {
-		return nil, err
-	}
-	heads, err := hostGit(ctx, r.Path, nil, "bundle", "list-heads", tmp.Name())
-	if err != nil {
-		return nil, err
-	}
-	var branches []string
-	args := []string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", tmp.Name()}
-	for line := range strings.SplitSeq(strings.TrimSpace(heads), "\n") {
-		_, ref, _ := strings.Cut(line, " ")
-		branch, ok := strings.CutPrefix(ref, "refs/heads/")
-		if !ok {
-			continue
-		}
-		name := importPrefix + strings.TrimPrefix(branch, importPrefix)
-		branches = append(branches, name)
-		args = append(args, "+"+ref+":refs/heads/"+name)
-	}
-	if len(branches) == 0 {
-		return nil, ErrFileNotFound
-	}
-	if _, err := hostGit(ctx, r.Path, nil, args...); err != nil {
-		return nil, err
-	}
-	return branches, nil
 }

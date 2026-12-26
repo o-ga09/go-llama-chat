@@ -22,6 +22,7 @@ const systemPrompt = `ここは利用者のパソコンから隔離されたLinu
 - 作業は ` + guestWorkDir + ` で行い、利用者に渡すファイルもそこに置いてください。ほかの場所のファイルは、終了すると消えます。
 - 利用者に見えるのは、最後の返答と、各コマンドの description です。どちらも利用者の言語で書き、description は「月ごとに集計する」のように短くしてください。
 - リポジトリの変更は、ブランチを切ってコミットしてください。利用者の手元に取り込めるのは、コミットしたものだけです。
+- リポジトリは会話ごとに分けたworktreeで、履歴とブランチはほかの会話と共有しています。local/ は利用者の手元のブランチです。頼まれない限り、ほかの会話のブランチは変えないでください。
 - 接続が拒否されたら、利用者が許可しなかったということです。別の方法で進め、できなかったことを最後に伝えてください。`
 
 // TaskError は、利用者にそのまま見せられる失敗の理由。
@@ -66,6 +67,8 @@ type Result struct {
 	Hosts []string
 	// Repository は、作業した後のリポジトリの状態。
 	Repository *session.DelegationRepository
+	// Tree は、使った作業フォルダーの名前。次の作業でも同じものを使うために、会話に記録する。
+	Tree string
 }
 
 // Run は作業が終わるまで待つ。emitは、1つずつ順に呼ばれる。
@@ -84,7 +87,7 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		emit(Event{Step: &session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}})
 	}
 	if l == nil {
-		if warm := c.adopt(ctx, task.SessionID, showBoot); warm != nil {
+		if warm := c.adopt(ctx, task.SessionID, task.Repository, showBoot); warm != nil {
 			if err := c.assign(task.SessionID, warm); err != nil {
 				return Result{}, err
 			}
@@ -96,16 +99,11 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		return Result{}, err
 	}
 	prompt := task.Prompt
-	if task.Repository != nil {
-		if err := c.checkout(ctx, task.SessionID, *task.Repository); err != nil {
-			return Result{}, err
-		}
-	}
 	if l == nil {
 		if !booting {
 			showBoot()
 		}
-		started, err := c.start(workDir, task.Settings)
+		started, err := c.start(ctx, workDir, treeOf(task.SessionID, task.Repository), task.Repository, task.Settings)
 		if err != nil {
 			return Result{}, err
 		}
@@ -114,7 +112,7 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		}
 		l = started
 		if task.Resume != "" {
-			prompt = workspaceNote(hadFiles) + prompt
+			prompt = workspaceNote(hadFiles, task.Repository != nil) + prompt
 		}
 	}
 	l.gate.begin(ctx, task.Settings, task.Ask)
@@ -131,15 +129,19 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		c.account = nil
 		c.mu.Unlock()
 	}
-	if task.Repository != nil && !l.broken {
+	if l.vm.repo != nil && !l.broken {
 		// 停止した後でも、そこまでのコミットは取り込めるようにする。
 		inspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptTimeout)
-		repository, inspectErr := l.inspect(inspectCtx, *task.Repository)
+		repository, inspectErr := l.vm.repo.inspect(inspectCtx, l.vm, l.tree)
 		cancel()
 		if inspectErr != nil {
 			slog.Warn("inspect repository", "error", inspectErr)
 		}
-		result.Repository = repository
+		if repository != nil {
+			repository.Importable = c.CanImport(task.SessionID, session.CodeRepository{Path: task.Repository.Path, Tree: l.tree})
+		}
+		c.repos.touch(*l.vm.repo, l.tree, repository)
+		result.Repository, result.Tree = repository, l.tree
 	}
 	files, listErr := c.Workspaces.changes(task.SessionID, before)
 	result.Files = files
@@ -147,18 +149,26 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 }
 
 func (c *Client) runTurn(ctx context.Context, l *live, task Task, prompt string, emit func(Event)) (string, error) {
-	if err := l.ensureProcess(ctx, l.args(task.Settings), processDir(task.Repository), task.Resume); err != nil {
+	if err := l.ensureProcess(ctx, l.args(task.Settings), l.dir(), task.Resume); err != nil {
 		return "", err
 	}
 	return l.turn(ctx, prompt, emit)
 }
 
-// processDir は、Claude Codeを起動する場所。リポジトリの中なら、そのCLAUDE.mdや設定も読み込まれる。
-func processDir(r *session.CodeRepository) string {
-	if r == nil {
+// treeOf は、会話の作業フォルダーの名前を返す。
+func treeOf(sessionID string, r *session.CodeRepository) string {
+	if r != nil && r.Tree != "" {
+		return r.Tree
+	}
+	return sessionID
+}
+
+// dir は、Claude Codeを起動する場所。リポジトリの中なら、そのCLAUDE.mdや設定も読み込まれる。
+func (l *live) dir() string {
+	if l.vm.repo == nil {
 		return guestWorkDir
 	}
-	return guestWorkDir + "/" + repositoryDir(*r)
+	return l.vm.repo.tree(l.tree)
 }
 
 // args は、設定に合わせたClaude Codeの起動の指定。

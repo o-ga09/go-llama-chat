@@ -27,7 +27,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	t.Helper()
 	dir := t.TempDir()
 	c, err := New(Config{
-		Vault: filepath.Join(dir, "vault"), ConfigDir: filepath.Join(dir, "config"), CacheDir: filepath.Join(dir, "cache"),
+		Vault: filepath.Join(dir, "vault"), ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data"), CacheDir: filepath.Join(dir, "cache"),
 		GitHubToken: func(context.Context) (string, error) { return "host-token", nil },
 	})
 	require.NoError(t, err)

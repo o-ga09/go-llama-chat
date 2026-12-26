@@ -82,13 +82,17 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	if req.Target != targetClaude {
 		req.Repository = nil
 	}
+	if req.Repository != nil {
+		req.Repository.Tree = "" // 画面からは指定させない
+	}
 	if req.Repository != nil && s.Delegate.ValidateRepository(*req.Repository) != nil {
 		writeError(w, http.StatusBadRequest, "repository is not available")
 		return
 	}
 	conversation, err := s.Sessions.Update(r.Context(), req.ID, func(s *session.Session) {
 		s.Append(session.RoleUser, prompt, time.Now(), attachments...)
-		if s.Repository == nil {
+		// すでに任せた後は、作業環境を作り直すことになるので変えない。
+		if _, started := lastClaudeSession(s.Messages); s.Repository == nil && started == "" {
 			s.Repository = req.Repository
 		}
 	})
