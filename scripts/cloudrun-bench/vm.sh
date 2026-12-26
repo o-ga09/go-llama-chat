@@ -100,7 +100,7 @@ cached() {
 clean() {
   need_project
   local vms
-  vms=$(gc compute instances list --filter "zone:$ZONE AND name~^$NAME-(arm4|arm8|x86|arm4-cached)\$" --format 'value(name)')
+  vms=$(gc compute instances list --filter "zone:$ZONE AND name~\"^$NAME-(arm4|arm8|x86|arm4-cached)\$\"" --format 'value(name)')
   [ -z "$vms" ] && { say "VMは残っていません"; return; }
   # shellcheck disable=SC2086 # 名前ごとに分ける
   gc compute instances delete $vms --zone "$ZONE"
