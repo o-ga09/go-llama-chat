@@ -1,17 +1,27 @@
-import { describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw/http";
+import { describe, expect, it } from "vitest";
+import { server } from "../test/server";
 import { streamChat } from "./chat";
 import { ApiError } from "./client";
 
 const encoder = new TextEncoder();
 
-function respondWith(chunks: Uint8Array[], init?: ResponseInit) {
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(chunk);
-      controller.close();
-    },
-  });
-  return vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, init));
+/** 渡したチャンクを順に返す。受け取ったリクエスト本文は requests に記録する。 */
+function respondWith(chunks: Uint8Array[]) {
+  const requests: unknown[] = [];
+  server.use(
+    http.post("/api/chat", async ({ request }) => {
+      requests.push(await request.json());
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        },
+      });
+      return new HttpResponse(body, { headers: { "Content-Type": "text/event-stream" } });
+    }),
+  );
+  return requests;
 }
 
 async function collect(stream: AsyncIterable<string>) {
@@ -30,16 +40,13 @@ const sse =
 
 describe("streamChat", () => {
   it("AI SDK形式のリクエストを送り、テキストの差分だけを順に返す", async () => {
-    const fetch = respondWith([encoder.encode(sse)]);
+    const requests = respondWith([encoder.encode(sse)]);
 
     expect(await collect(await streamChat(input))).toEqual(["こん", "にちは\n"]);
 
-    const [url, init] = fetch.mock.calls[0]!;
-    expect(url).toBe("/api/chat");
-    expect(JSON.parse(init!.body as string)).toEqual({
-      id: "s1",
-      messages: [{ role: "user", parts: [{ type: "text", text: "やあ" }] }],
-    });
+    expect(requests).toEqual([
+      { id: "s1", messages: [{ role: "user", parts: [{ type: "text", text: "やあ" }] }] },
+    ]);
   });
 
   it("イベントやマルチバイト文字の途中でチャンクが分かれても復元する", async () => {
@@ -60,7 +67,11 @@ describe("streamChat", () => {
   });
 
   it("受け付けられなかったらストリームを返さずApiErrorになる", async () => {
-    respondWith([encoder.encode('{"error":"session not found"}')], { status: 404 });
+    server.use(
+      http.post("/api/chat", () =>
+        HttpResponse.json({ error: "session not found" }, { status: 404 }),
+      ),
+    );
     await expect(streamChat(input)).rejects.toEqual(new ApiError(404, "session not found"));
   });
 });

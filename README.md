@@ -45,3 +45,5 @@ cd web && pnpm test && pnpm typecheck && pnpm lint && pnpm format:check
 ```
 
 画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（oxlintで検査しています）。
+
+Webのテストでは、APIを[MSW](https://mswjs.io/)で再現します（`web/src/test`）。ハンドラーのないリクエストがあると、テストは失敗します。
