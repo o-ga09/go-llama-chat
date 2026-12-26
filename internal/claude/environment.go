@@ -137,7 +137,8 @@ func (e *environment) load() error {
 		return errors.New("environment is outdated")
 	}
 	claudeDir := e.claudeDirOf(m.ClaudeVersion)
-	if _, err := os.Stat(filepath.Join(claudeDir, "claude")); err != nil {
+	// ダウンロードしたファイルには実行権限がなく、そのままではVMの中で起動できない。
+	if err := os.Chmod(filepath.Join(claudeDir, "claude"), 0o700); err != nil {
 		return err
 	}
 	f, err := os.Open(filepath.Join(e.dir, imageName))

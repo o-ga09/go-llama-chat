@@ -73,7 +73,7 @@ func (c *Client) readAccount(ctx context.Context) (Account, error) {
 	}
 	// 未ログインなら終了コードは1だが、同じ形のJSONを返す。
 	if err := json.Unmarshal([]byte(res.Stdout), &status); err != nil {
-		return Account{}, fmt.Errorf("read claude account: exit code %d: %w", res.ExitCode, err)
+		return Account{}, fmt.Errorf("read claude account: exit code %d: %s: %w", res.ExitCode, strings.TrimSpace(res.Stderr), err)
 	}
 	return Account{LoggedIn: status.LoggedIn, Email: status.Email, Plan: status.Plan}, nil
 }

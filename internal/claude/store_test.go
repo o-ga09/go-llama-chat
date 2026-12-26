@@ -320,8 +320,18 @@ func TestEnvironment_Prepare(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(claudeDir, "claude"))
 	require.NoError(t, err)
 	assert.Equal(t, "binary", string(content))
+	mode := func() os.FileMode {
+		info, err := os.Stat(filepath.Join(claudeDir, "claude"))
+		require.NoError(t, err)
+		return info.Mode().Perm()
+	}
+	assert.Equal(t, os.FileMode(0o700), mode(), "VMの中で実行できること")
+
+	// 実行権限を付けていなかった版でダウンロードした環境も、取り直さずに使えるようにする。
+	require.NoError(t, os.Chmod(filepath.Join(claudeDir, "claude"), 0o600))
 
 	assert.Equal(t, EnvironmentReady, open().status().State, "次の起動では、ダウンロードせずに使えること")
+	assert.Equal(t, os.FileMode(0o700), mode())
 
 	version = "bad/../version"
 	assert.Equal(t, EnvironmentStatus{State: EnvironmentReady, Version: "2.0.0", Failed: true}, prepare(e), "更新に失敗しても、前の環境を使えること")
