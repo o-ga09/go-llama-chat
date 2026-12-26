@@ -35,6 +35,16 @@ func (d *Dir) Read(_ context.Context, name string) ([]byte, error) {
 	return os.ReadFile(d.path(name))
 }
 
+// Open も、Create と同じ理由でルートの外には出ない。
+func (d *Dir) Open(_ context.Context, name string) (io.ReadSeekCloser, error) {
+	root, err := os.OpenRoot(d.root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Open(name)
+}
+
 func (d *Dir) Update(ctx context.Context, name string, fn func([]byte) ([]byte, error)) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

@@ -5,6 +5,7 @@
 package claude
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,6 +53,11 @@ type Config struct {
 	// RemoteLogin は、ブラウザが別のパソコンで動いていること。認証の後に表示されるコードを、
 	// 画面に貼り付けてもらう。
 	RemoteLogin bool
+	// IdleTimeout は、最後の作業から作業環境を止めるまでの時間。0なら DefaultIdleTimeout。
+	IdleTimeout time.Duration
+	// Job は、終わるとディスクが消えるジョブの中で動くこと。会話の続きを次のジョブに引き継ぎ、
+	// 時間のかかる確認はCIに任せるようにClaudeに伝える。
+	Job bool
 	// GitHubToken は、GitHubへの通信に付け足すトークンを返す。
 	GitHubToken func(ctx context.Context) (string, error)
 }
@@ -100,6 +106,8 @@ type Client struct {
 	repos     *repositories
 
 	remoteLogin bool
+	idleTimeout time.Duration
+	transcripts *transcripts // ジョブでなければnil
 	saved       savedState
 	homeMu      sync.Mutex // 普段の設定を写す間、ほかの作業に触れさせない
 	stop        chan struct{}
@@ -150,8 +158,12 @@ func New(cfg Config) (*Client, error) {
 		lives:      map[string]*live{},
 
 		remoteLogin: cfg.RemoteLogin,
+		idleTimeout: cmp.Or(cfg.IdleTimeout, DefaultIdleTimeout),
 		saved:       savedState{dir: cfg.Store},
 		stop:        make(chan struct{}),
+	}
+	if cfg.Job {
+		c.transcripts = &transcripts{data: cfg.Data, configDir: cfg.ConfigDir}
 	}
 	if err := c.openSaved(); err != nil {
 		return nil, errors.Join(err, c.env.close(), c.Workspaces.close())

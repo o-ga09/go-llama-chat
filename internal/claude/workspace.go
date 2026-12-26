@@ -27,7 +27,9 @@ var ErrFileNotFound = errors.New("workspace file not found")
 
 const (
 	// savedDir は、作ったファイルを保存するフォルダー。
-	savedDir     = "Claude"
+	savedDir = "Claude"
+	// storedDir は、ジョブが作ったファイルを、画面から見るために置いておくフォルダー。
+	storedDir    = ".go-llama-chat/files"
 	maxFiles     = 100
 	maxTitleSize = 60
 )
@@ -229,6 +231,33 @@ func (w *Workspaces) Open(sessionID, name string) (*os.File, error) {
 	return openRegular(root, name)
 }
 
+// OpenFile は、作業で作られたファイルを、Store で写したものも含めて開く。
+func (w *Workspaces) OpenFile(ctx context.Context, sessionID string, file session.DelegationFile) (io.ReadSeekCloser, error) {
+	if file.StoredPath == "" {
+		return w.Open(sessionID, file.Path)
+	}
+	content, err := w.data.Open(ctx, file.StoredPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrFileNotFound
+	}
+	return content, err
+}
+
+// Store は、作業場所のファイルを、別のマシンからも見られるように保存先へ写し、写した場所を返す。
+// keyは、同じファイルを別の回の作業で写したものと分けるための名前。
+func (w *Workspaces) Store(ctx context.Context, sessionID, key, name string) (string, error) {
+	src, err := w.Open(sessionID, name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = src.Close() }()
+	target := path.Join(storedDir, sessionID, key, name)
+	if err := w.data.Create(ctx, target, src); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("store file: %w", err)
+	}
+	return target, nil
+}
+
 func openRegular(root *os.Root, name string) (*os.File, error) {
 	if !fs.ValidPath(name) {
 		return nil, ErrFileNotFound
@@ -242,8 +271,9 @@ func openRegular(root *os.Root, name string) (*os.File, error) {
 
 // Save はファイルを保存先の Claude/<会話の題名>/ に写し、保存先の中でのパスを返す。
 // 同じ名前のファイルがあれば、番号を付けて残す。
-func (w *Workspaces) Save(ctx context.Context, sessionID, title, name string) (string, error) {
-	src, err := w.Open(sessionID, name)
+func (w *Workspaces) Save(ctx context.Context, sessionID, title string, file session.DelegationFile) (string, error) {
+	name := file.Path
+	src, err := w.OpenFile(ctx, sessionID, file)
 	if err != nil {
 		return "", err
 	}

@@ -5,10 +5,19 @@ import {
   type ChatTarget,
   type DelegationAnswer,
   type ReplyStream,
+  stopDelegation,
   streamChat,
   streamDelegation,
+  streamProgress,
 } from "../api/chat";
-import type { Attachment, CodeRepository, Message, Session } from "../api/sessions";
+import { ApiError } from "../api/client";
+import {
+  type Attachment,
+  type CodeRepository,
+  isWorking,
+  type Message,
+  type Session,
+} from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
 type ReplyInput = {
@@ -30,6 +39,18 @@ type SendInput = {
 
 const mutationKey = ["reply"];
 
+/** 作業の途中で接続が切れてから、つなぎ直すまでの時間。 */
+const RECONNECT_MS = 2000;
+
+const wait = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
 const newMessage = (
   role: Message["role"],
   content: string,
@@ -47,8 +68,10 @@ export function useSendMessage() {
   const queryClient = useQueryClient();
   const controllers = useRef(new Map<string, AbortController>());
 
+  const stop = useMutation({ mutationFn: stopDelegation });
   const { mutateAsync, error, variables } = useMutation({
     mutationKey,
+    onMutate: () => stop.reset(), // 前の停止を、次の作業に持ち越さない
     mutationFn: async ({ sessionId, prepare, replyId, open }: ReplyInput) => {
       const queryKey = queryKeys.session(sessionId);
       const updateMessages = (update: (messages: Message[]) => Message[]) =>
@@ -66,8 +89,10 @@ export function useSendMessage() {
       await queryClient.cancelQueries({ queryKey });
       updateMessages(prepare);
 
-      try {
-        const updates = await open(controller.signal);
+      const currentReply = () =>
+        queryClient.getQueryData<Session>(queryKey)?.messages.find((m) => m.id === currentId);
+      const receive = async (openStream: ReplyInput["open"]) => {
+        const updates = await openStream(controller.signal);
         // 最初の発言でタイトルが決まるため、応答の完了を待たずに一覧へ反映する。
         void queryClient.invalidateQueries({ queryKey: queryKeys.sessionList });
         for await (const update of updates) {
@@ -78,15 +103,30 @@ export function useSendMessage() {
             updateReply((m) => ({ ...m, content: m.content + update.delta }));
           }
         }
+      };
+      /** Claudeの作業は、接続が切れても続いている。つなぎ直して、終わるまで受け取る。 */
+      const receiveAll = async () => {
+        let openStream = open;
+        for (;;) {
+          try {
+            return await receive(openStream);
+          } catch (error) {
+            const lost = !(error instanceof ApiError) && isWorking(currentReply()?.delegation);
+            if (!lost || controller.signal.aborted) throw error;
+          }
+          await wait(RECONNECT_MS, controller.signal);
+          openStream = (signal) => streamProgress(sessionId, currentId, signal);
+        }
+      };
+
+      try {
+        await receiveAll();
         await queryClient.invalidateQueries({ queryKey });
       } catch (error) {
         updateMessages((messages) =>
           messages.filter((m) => m.id !== currentId || m.content !== "" || m.delegation),
         );
-        if (controller.signal.aborted) {
-          updateReply(stopped);
-          return; // 利用者による停止は失敗ではない
-        }
+        if (controller.signal.aborted) return; // 利用者による停止は失敗ではない
         await queryClient.invalidateQueries({ queryKey });
         throw error;
       } finally {
@@ -129,34 +169,41 @@ export function useSendMessage() {
       open: (signal) => streamDelegation({ sessionId, messageId, answer, signal }),
     });
 
-  const cancel = useCallback(
-    (sessionId: string) => controllers.current.get(sessionId)?.abort(),
-    [],
+  /** 画面を開き直したときに、進んでいる作業の続きを受け取る。 */
+  const follow = useCallback(
+    async (sessionId: string, messageId: string) => {
+      if (controllers.current.has(sessionId)) return;
+      await mutateAsync({
+        sessionId,
+        replyId: messageId,
+        prepare: (messages) => messages,
+        open: (signal) => streamProgress(sessionId, messageId, signal),
+      });
+    },
+    [mutateAsync],
   );
+
+  const cancel = (sessionId: string) => {
+    const session = queryClient.getQueryData<Session>(queryKeys.session(sessionId));
+    const working = isWorking(session?.messages.at(-1)?.delegation);
+    // 誰が答えるかがまだ届いていないこともあるので、どちらの場合もサーバーに伝える。
+    stop.mutate(sessionId);
+    // 作業中なら、止まった結果が届くまで受け取り続ける。
+    if (!working) controllers.current.get(sessionId)?.abort();
+  };
+
+  const isRunning = (sessionId: string) => runningSessionIds.includes(sessionId);
 
   return {
     send,
     answerDelegation,
+    follow,
     cancel,
-    runningSessionIds,
-    error,
-    failedSessionId: error ? variables?.sessionId : undefined,
-  };
-}
-
-/** 停止した作業を、サーバーの保存を待たずに画面へ反映する。 */
-function stopped(message: Message): Message {
-  const { delegation } = message;
-  if (!delegation) return message;
-  return {
-    ...message,
-    delegation: {
-      ...delegation,
-      status: "stopped",
-      access: undefined,
-      steps: delegation.steps?.map((step) =>
-        step.status === "running" ? { ...step, status: "failed" } : step,
-      ),
-    },
+    isRunning,
+    isStopping: (sessionId: string) =>
+      isRunning(sessionId) && stop.variables === sessionId && !stop.isError,
+    errorOf: (sessionId: string | undefined) =>
+      (variables?.sessionId === sessionId ? error : null) ??
+      (stop.variables === sessionId ? stop.error : null),
   };
 }

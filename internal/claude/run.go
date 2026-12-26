@@ -15,7 +15,9 @@ import (
 
 const (
 	maxCodeRunes = 2000
-	startStepID  = "start"
+	// StartStepID は、作業環境の起動を表す手順のID。
+	StartStepID    = "start"
+	startStepLabel = "作業環境を起動"
 )
 
 const systemPrompt = `ここは利用者のパソコンから隔離されたLinuxの中です。
@@ -24,6 +26,18 @@ const systemPrompt = `ここは利用者のパソコンから隔離されたLinu
 - リポジトリの変更は、ブランチを切ってコミットしてください。利用者の手元に取り込めるのは、コミットしたものだけです。
 - リポジトリは会話ごとに分けたworktreeで、履歴とブランチはほかの会話と共有しています。local/ は利用者の手元のブランチです。頼まれない限り、ほかの会話のブランチは変えないでください。
 - 接続が拒否されたら、利用者が許可しなかったということです。別の方法で進め、できなかったことを最後に伝えてください。`
+
+// jobPrompt は、クラウドのジョブで動くときに付け足す指示。
+//
+// 作業環境のCPUの再現が遅く、画面の型チェックに約6分かかり、画面操作のテストは制限時間を超えて失敗する。
+const jobPrompt = `
+- この環境はクラウドにあり、CPUがとても遅いです。画面（Web）の型チェック・テスト・ビルドや、プロジェクト全体のビルドのような重い処理は実行せず、CIに任せてください。確かめるのは、変更に関係する小さなテストまでにし、実行しなかったものは最後に伝えてください。
+- この環境は、しばらく使わないと消えます。GitHubにpushしていないコミットと、コミットしていない変更は残りません。残っていれば、最後に伝えてください。`
+
+// StartStep は、作業環境を起動している間に見せる手順を返す。
+func StartStep(status session.StepStatus) session.DelegationStep {
+	return session.DelegationStep{ID: StartStepID, Label: startStepLabel, Status: status}
+}
 
 // TaskError は、利用者にそのまま見せられる失敗の理由。
 type TaskError struct {
@@ -82,7 +96,8 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 	booting := false
 	showBoot := func() {
 		booting = true
-		emit(Event{Step: &session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}})
+		step := StartStep(session.StepRunning)
+		emit(Event{Step: &step})
 	}
 	if l == nil {
 		if warm := c.adopt(ctx, task.SessionID, task.Repository, showBoot); warm != nil {
@@ -110,14 +125,15 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		}
 		l = started
 		if task.Resume != "" {
-			prompt = workspaceNote(hadFiles, task.Repository != nil) + prompt
+			prompt = c.workspaceNote(hadFiles, task.Repository != nil) + prompt
 		}
 	}
 	l.gate.begin(ctx, task.Settings, task.Ask)
 	reply, err := c.runTurn(ctx, l, task, prompt, func(e Event) {
 		if booting {
 			booting = false
-			emit(Event{Step: &session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepDone}})
+			step := StartStep(session.StepDone)
+			emit(Event{Step: &step})
 		}
 		emit(e)
 	})
@@ -142,10 +158,23 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 }
 
 func (c *Client) runTurn(ctx context.Context, l *live, task Task, prompt string, emit func(Event)) (string, error) {
-	if err := l.ensureProcess(ctx, l.args(task.Settings), l.dir(), task.Resume); err != nil {
+	if l.proc == nil || l.proc.sessionID != task.Resume {
+		if err := c.transcripts.restore(ctx, task.Resume, l.dir()); err != nil {
+			return "", err
+		}
+	}
+	if err := l.ensureProcess(ctx, c.args(l, task.Settings), l.dir(), task.Resume); err != nil {
 		return "", err
 	}
-	return l.turn(ctx, prompt, emit)
+	stop := func() {}
+	defer func() { stop() }()
+	return l.turn(ctx, prompt, func(e Event) {
+		if e.ClaudeSessionID != "" {
+			stop()
+			stop = c.transcripts.keep(e.ClaudeSessionID)
+		}
+		emit(e)
+	})
 }
 
 // treeOf は、会話の作業フォルダーの名前を返す。
@@ -165,10 +194,14 @@ func (l *live) dir() string {
 }
 
 // args は、設定に合わせたClaude Codeの起動の指定。
-func (l *live) args(settings Settings) []string {
+func (c *Client) args(l *live, settings Settings) []string {
+	prompt := systemPrompt
+	if c.transcripts != nil {
+		prompt += jobPrompt
+	}
 	args := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
-		"--append-system-prompt", systemPrompt,
+		"--append-system-prompt", prompt,
 		"--mcp-config", l.gate.gateway.config(),
 		"--permission-mode", string(guestMode(settings.Mode)),
 	}

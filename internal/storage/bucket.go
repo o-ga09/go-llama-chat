@@ -201,7 +201,6 @@ func (b *Bucket) List(ctx context.Context, folder string) ([]Object, error) {
 	}
 }
 
-// Open は、必要な範囲だけを読めるように開く。ctxは、閉じるまで有効でなければならない。
 func (b *Bucket) Open(ctx context.Context, name string) (io.ReadSeekCloser, error) {
 	attrs, err := b.object(name).Attrs(ctx)
 	if err != nil {

@@ -29,6 +29,8 @@ export type DelegationFile = {
   size: number;
   /** 保存した先。保存先の中でのパス。 */
   savedPath?: string;
+  /** クラウドのジョブが作り、作業場所がなくなった後も見られるように写した場所。 */
+  storedPath?: string;
   /** 保存しないまま、作業場所がなくなった。 */
   expired?: boolean;
 };
@@ -83,6 +85,10 @@ export type Delegation = {
   durationMs?: number;
   error?: string;
 };
+
+/** 作業中か、作業の途中で許可を待っているか。 */
+export const isWorking = (delegation: Delegation | undefined) =>
+  delegation?.status === "running" || delegation?.status === "waiting";
 
 export type Message = {
   id: string;

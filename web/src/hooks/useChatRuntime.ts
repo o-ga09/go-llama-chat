@@ -4,11 +4,11 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { attachmentUrl } from "../api/attachments";
 import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import { warmClaude } from "../api/claude";
-import type { CodeRepository, Message } from "../api/sessions";
+import { type CodeRepository, isWorking, type Message } from "../api/sessions";
 import { createAttachmentAdapter } from "../lib/attachmentAdapter";
 import { useSendMessage } from "./useSendMessage";
 import { useClaudeOnly, useCreateSession, useSession } from "./useSessions";
@@ -63,8 +63,16 @@ export function useChatRuntime() {
   const [attachmentAdapter] = useState(() =>
     createAttachmentAdapter((reason) => setAttachmentError(new Error(reason))),
   );
-  const isRunning = sessionId !== undefined && sendMessage.runningSessionIds.includes(sessionId);
+  const isRunning = sessionId !== undefined && sendMessage.isRunning(sessionId);
   const session = useSession(sessionId, !isRunning);
+
+  // 画面を閉じている間も、Claudeの作業は続いている。
+  const { follow } = sendMessage;
+  const lastMessage = session.data?.messages.at(-1);
+  const workingId = isWorking(lastMessage?.delegation) ? lastMessage?.id : undefined;
+  useEffect(() => {
+    if (sessionId && workingId && !isRunning) follow(sessionId, workingId).catch(() => {}); // 失敗はerrorとして表示する
+  }, [sessionId, workingId, isRunning, follow]);
 
   const ensureSession = async () => {
     if (sessionId) return sessionId;
@@ -119,9 +127,11 @@ export function useChatRuntime() {
     adapters: { threadList: { threadId: sessionId }, attachments: attachmentAdapter },
   });
 
-  const sendError = sendMessage.failedSessionId === sessionId ? sendMessage.error : null;
   const error =
-    attachmentError ?? (sessionId ? null : createSession.error) ?? session.error ?? sendError;
+    attachmentError ??
+    (sessionId ? null : createSession.error) ??
+    session.error ??
+    sendMessage.errorOf(sessionId);
 
   const answerDelegation = (messageId: string, answer: DelegationAnswer) => {
     if (sessionId) sendMessage.answerDelegation(sessionId, messageId, answer).catch(() => {}); // 失敗はerrorとして表示する
@@ -147,6 +157,7 @@ export function useChatRuntime() {
     repository,
     repositoryFixed,
     setRepository: (next: CodeRepository | undefined) => prepare(target, next),
+    stopping: sessionId !== undefined && sendMessage.isStopping(sessionId),
     answerDelegation,
     error,
   };

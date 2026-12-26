@@ -143,7 +143,7 @@ done
 func TestRun_KeepsTheEnvironmentBetweenTurns(t *testing.T) {
 	c := newTestClient(t, loopScript)
 	run := func(ctx context.Context, task Task) (reply string, booted bool, err error) {
-		result, err := c.Run(ctx, task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == startStepID })
+		result, err := c.Run(ctx, task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == StartStepID })
 		return result.Reply, booted, err
 	}
 
@@ -198,7 +198,7 @@ func TestWarm(t *testing.T) {
 		task := manualTask("x")
 		task.SessionID, task.Resume = id, resume
 		task.Inputs = []Input{input("data.csv", "1")}
-		result, err := c.Run(t.Context(), task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == startStepID })
+		result, err := c.Run(t.Context(), task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == StartStepID })
 		require.NoError(t, err)
 		assert.Empty(t, result.Files)
 		return result.Reply, booted

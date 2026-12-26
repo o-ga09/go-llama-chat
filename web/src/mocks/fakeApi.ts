@@ -11,7 +11,14 @@ import {
 } from "../api/claude";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
 import type { Storage } from "../api/storage";
-import type { Attachment, CodeRepository, Delegation, Message, Session } from "../api/sessions";
+import {
+  type Attachment,
+  type CodeRepository,
+  type Delegation,
+  isWorking,
+  type Message,
+  type Session,
+} from "../api/sessions";
 import { readyClaude, simulateDownload, simulateLogin } from "./fakeClaude";
 
 const now = () => new Date().toISOString();
@@ -62,36 +69,60 @@ const reasonOf = (attachments: Attachment[]) =>
 
 /** 1回の応答。delta で本文を流すか update で発言を置き換え、finish か fail で終える。 */
 export class FakeReply {
-  readonly body: ReadableStream<Uint8Array>;
   message: Message;
   closed = false;
-  private controller!: ReadableStreamDefaultController<Uint8Array>;
+  private readonly controllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  /** 最初の接続が開く前に流した分。 */
+  private early: Uint8Array[] | undefined = [];
   private readonly session: Session;
   private readonly access = new Map<string, (allow: boolean) => void>();
 
   constructor(session: Session, message: Message) {
     this.session = session;
     this.message = message;
-    this.body = new ReadableStream({
+    if (isWorking(message.delegation)) put(session, message); // 開き直した画面からも見える
+  }
+
+  /** 経過を受け取る接続を開く。作業の途中から受け取るときは、いまの状態から始める。 */
+  connect(resume = false): ReadableStream<Uint8Array> {
+    let opened: ReadableStreamDefaultController<Uint8Array>;
+    return new ReadableStream({
       start: (controller) => {
-        this.controller = controller;
+        opened = controller;
+        this.controllers.add(controller);
+        for (const chunk of this.early ?? []) controller.enqueue(chunk);
+        this.early = undefined;
+        if (this.closed) this.disconnect();
+        else if (resume) this.update({});
       },
-      // 画面側で停止したとき。本物のサーバーと同じく、届いた分は履歴に残す。
       cancel: () => {
-        const { delegation } = this.message;
-        if (delegation) {
-          const steps = delegation.steps?.map((step) =>
-            step.status === "running" ? { ...step, status: "failed" as const } : step,
-          );
-          this.message = {
-            ...this.message,
-            delegation: { ...delegation, status: "stopped", access: undefined, steps },
-          };
-        }
-        this.save();
-        for (const answer of this.access.values()) answer(false);
+        this.controllers.delete(opened);
+        // 手元のモデルは、接続が切れると生成をやめる。届いた分は履歴に残す。Claudeの作業は続く。
+        if (!this.message.delegation) this.save();
       },
     });
+  }
+
+  /** 接続だけが切れたことにする。 */
+  disconnect() {
+    for (const controller of this.controllers) controller.close();
+    this.controllers.clear();
+  }
+
+  /** Claudeの作業を止める。 */
+  stop() {
+    const { delegation } = this.message;
+    if (this.closed || !isWorking(delegation)) return;
+    const steps = delegation!.steps?.map((step) =>
+      step.status === "running" ? { ...step, status: "failed" as const } : step,
+    );
+    this.update({ delegation: { ...delegation!, status: "stopped", access: undefined, steps } });
+    this.finish();
+    for (const answer of this.access.values()) answer(false);
+  }
+
+  belongsTo(sessionId: string) {
+    return this.session.id === sessionId;
   }
 
   /** 会話で扱っているリポジトリ。 */
@@ -106,6 +137,7 @@ export class FakeReply {
 
   update(changes: Partial<Message>) {
     this.message = { ...this.message, ...changes };
+    if (isWorking(this.message.delegation)) put(this.session, this.message);
     this.emit({ type: "data-message", data: this.message });
   }
 
@@ -124,13 +156,13 @@ export class FakeReply {
   finish() {
     this.save();
     this.emit("[DONE]");
-    this.controller.close();
+    this.disconnect();
   }
 
   fail(errorText: string) {
     this.save();
     this.emit({ type: "error", errorText });
-    this.controller.close();
+    this.disconnect();
   }
 
   private save() {
@@ -140,7 +172,9 @@ export class FakeReply {
 
   private emit(event: object | "[DONE]") {
     const data = typeof event === "string" ? event : JSON.stringify(event);
-    this.controller.enqueue(new TextEncoder().encode(`data: ${data}\n\n`));
+    const chunk = new TextEncoder().encode(`data: ${data}\n\n`);
+    this.early?.push(chunk);
+    for (const controller of this.controllers) controller.enqueue(chunk);
   }
 }
 
@@ -175,8 +209,8 @@ type ChatRequest = {
   messages: { parts: ChatPart[] }[];
 };
 
-const stream = (reply: FakeReply) =>
-  new HttpResponse(reply.body, { headers: { "Content-Type": "text/event-stream" } });
+const stream = (reply: FakeReply, resume = false) =>
+  new HttpResponse(reply.connect(resume), { headers: { "Content-Type": "text/event-stream" } });
 
 const notFound = () => HttpResponse.json({ error: "session not found" }, { status: 404 });
 
@@ -189,6 +223,8 @@ export class FakeApi {
   /** 直近の、提案への返事と接続の許可への返事。 */
   answer?: DelegationAnswer;
   accessAnswer?: { allow: boolean; remember: boolean };
+  /** 作業の続きを受け取りに来た回数。 */
+  follows = 0;
   loginMethod?: LoginMethod;
   loginCode?: string;
   readonly delegations: DelegationLogEntry[];
@@ -366,11 +402,22 @@ export class FakeApi {
           return HttpResponse.json(saved);
         },
       ),
-      http.post<{ id: string }, { allow: boolean; remember: boolean }>(
-        "/api/access/:id",
+      http.get<{ id: string }>("/api/sessions/:id/messages/:messageId/stream", ({ params }) => {
+        const working = this.reply && !this.reply.closed && this.reply.belongsTo(params.id);
+        if (!working) return notFound();
+        this.follows++;
+        return stream(this.reply!, true);
+      }),
+      http.post<{ id: string }>("/api/sessions/:id/stop", ({ params }) => {
+        if (this.reply?.belongsTo(params.id)) this.reply.stop();
+        return new HttpResponse(null, { status: 202 });
+      }),
+      http.post<{ id: string; accessId: string }, { allow: boolean; remember: boolean }>(
+        "/api/sessions/:id/access/:accessId",
         async ({ params, request }) => {
           this.accessAnswer = await request.json();
-          if (!this.reply?.answerAccess(params.id, this.accessAnswer.allow)) return notFound();
+          if (!this.reply?.answerAccess(params.accessId, this.accessAnswer.allow))
+            return notFound();
           return new HttpResponse(null, { status: 204 });
         },
       ),

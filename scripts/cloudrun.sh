@@ -7,7 +7,7 @@
 #                                  GitHubのトークンをSecret Managerに保存する（任意）
 #   ./scripts/cloudrun.sh settings 普段のClaude Codeの設定を送る（任意。変えたらもう一度）
 #   ./scripts/cloudrun.sh build    イメージを手元で作る（GCPには触らない）
-#   ./scripts/cloudrun.sh deploy   イメージを作って送り、サービスを更新する
+#   ./scripts/cloudrun.sh deploy   イメージを作って送り、サービスとジョブを更新する
 #   ./scripts/cloudrun.sh open     このパソコンの http://127.0.0.1:8080 で開けるようにする
 #   ./scripts/cloudrun.sh clean    作ったものを、会話とClaudeのログイン情報も含めてすべて消す
 #
@@ -17,6 +17,7 @@ cd "$(dirname "$0")/.."
 
 REGION=${REGION:-asia-northeast1}
 NAME=go-llama-chat
+JOB=$NAME-worker
 SECRET=$NAME-github-token
 LOCAL_IMAGE=$NAME:local
 
@@ -115,13 +116,26 @@ deploy() {
 
   local secrets=--clear-secrets url status
   if gc secrets describe "$SECRET" > /dev/null 2>&1; then secrets=--set-secrets=GH_TOKEN=$SECRET:latest; fi
+  # 4GiBでは作業環境が起動しない。8 CPUにしても、ビルドは速くならない。
+  # 失敗しても自動ではやり直さない。画面で「続きから再開」を押したときに、新しく起動する。
+  say "Claudeが作業するジョブを更新する"
+  retry gc run jobs deploy "$JOB" --region "$REGION" --image "$IMAGE" --args=-job-worker \
+    --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
+    --add-volume-mount volume=store,mount-path=/store \
+    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_BUCKET=$BUCKET/data,GO_LLAMA_CHAT_IDLE_TIMEOUT=${IDLE_TIMEOUT:-15m}" \
+    --cpu 4 --memory 8Gi --tasks 1 --max-retries 0 --task-timeout 24h \
+    --service-account "$ACCOUNT" "$secrets"
+  # サービスに許可するのは、このジョブの起動と停止だけ。設定を変えての起動は許可しない。
+  retry gc run jobs add-iam-policy-binding "$JOB" --region "$REGION" --member "serviceAccount:$ACCOUNT" \
+    --role roles/run.jobsExecutor > /dev/null
+
   say "サービスを更新する（非公開）"
-  # 接続の許可への返事など、プロセスの中だけにある状態があるため、2台以上では動かさない。
+  # 作業を頼んでいる途中の停止の指示など、プロセスの中だけにある状態があるため、2台以上では動かさない。
   # HTTP/2でないと32MiBを超える添付を受け取れない。大きな添付や長い作業の途中で切れないよう、制限時間も延ばす。
   retry gc run deploy "$NAME" --region "$REGION" --image "$IMAGE" \
     --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
     --add-volume-mount volume=store,mount-path=/store \
-    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_BUCKET=$BUCKET/data" \
+    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_BUCKET=$BUCKET/data,GO_LLAMA_CHAT_JOB=projects/$PROJECT_ID/locations/$REGION/jobs/$JOB" \
     --use-http2 --timeout 3600 \
     --cpu 1 --memory 1Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
     --service-account "$ACCOUNT" --no-allow-unauthenticated "$secrets"
@@ -140,6 +154,7 @@ open() {
 clean() {
   need_project
   gc run services delete "$NAME" --region "$REGION" || true
+  gc run jobs delete "$JOB" --region "$REGION" || true
   gc artifacts repositories delete "$NAME" --location "$REGION" || true
   gc secrets delete "$SECRET" || true
   gc storage rm --recursive "$BUCKET" || true

@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// idleTimeout は、最後の作業から作業環境を止めるまでの時間。
-	idleTimeout = 15 * time.Minute
+	// DefaultIdleTimeout は、最後の作業から作業環境を止めるまでの時間。
+	DefaultIdleTimeout = 15 * time.Minute
 	// maxIdle は、次の発言に備えて起動したままにしておく会話の数。1つで1GBほどのメモリを使う。
 	maxIdle        = 2
 	maxEventBytes  = 32 << 20
@@ -58,9 +58,9 @@ func (l *live) close() {
 }
 
 // expire は、使われないまま時間が過ぎたら fn を呼ぶ。
-func (l *live) expire(fn func()) {
+func (l *live) expire(timeout time.Duration, fn func()) {
 	l.stopTimer()
-	l.timer = time.AfterFunc(idleTimeout, fn)
+	l.timer = time.AfterFunc(timeout, fn)
 }
 
 func (l *live) stopTimer() {
@@ -155,7 +155,7 @@ func (c *Client) release(sessionID string, l *live) {
 		unused = append(unused, l)
 	default:
 		l.busy, l.lastUsed = false, time.Now()
-		l.expire(func() { c.discardIdle(sessionID, l) })
+		l.expire(c.idleTimeout, func() { c.discardIdle(sessionID, l) })
 		unused = c.evict(maxIdle)
 	}
 	c.mu.Unlock()
@@ -364,8 +364,9 @@ func (l *live) turn(ctx context.Context, prompt string, emit func(Event)) (reply
 }
 
 // workspaceNote は、前の作業の続きを頼むときに、環境の何が残っているかを伝える。
-func workspaceNote(hasFiles, repository bool) string {
-	if repository && !hasFiles {
+func (c *Client) workspaceNote(hasFiles, repository bool) string {
+	// 前のジョブのディスクは消えているので、リポジトリの変更も残っていない。
+	if repository && !hasFiles && c.transcripts == nil {
 		return "（環境を起動し直しました。リポジトリの変更は残っていますが、/work に置いたファイルと、追加で入れたソフトは消えています）\n\n"
 	}
 	if hasFiles {

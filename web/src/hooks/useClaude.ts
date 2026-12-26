@@ -43,11 +43,12 @@ export function useLoginClaude() {
   });
 }
 
+type AccessAnswer = { sessionId: string; id: string; allow: boolean; remember: boolean };
+
 export function useAnswerAccess() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...answer }: { id: string; allow: boolean; remember: boolean }) =>
-      answerAccess(id, answer),
+    mutationFn: ({ sessionId, id, ...answer }: AccessAnswer) => answerAccess(sessionId, id, answer),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.claude }),
   });
 }
