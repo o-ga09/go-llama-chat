@@ -42,6 +42,7 @@ func newTestClient(t *testing.T, script string) *Client {
 
 const (
 	initLine   = `echo '{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"claude-1"}'` + "\n"
+	readLine   = "read -r request\n" // 依頼を1つ受け取る
 	resultLine = `echo '{"type":"result","subtype":"success","is_error":false,"result":"できました"}'` + "\n"
 )
 
@@ -54,9 +55,10 @@ func input(name, content string) Input {
 }
 
 func TestRun(t *testing.T) {
-	c := newTestClient(t, initLine+`
+	c := newTestClient(t, readLine+initLine+`
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"tr a-z A-Z","description":"大文字にする"}}]}}'
-cat > prompt.txt
+echo "$request" > .request
+echo note > note.txt
 tr a-z A-Z < data.csv > result.csv
 mkdir -p node_modules && echo x > node_modules/x.js
 echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false}]}}'
@@ -88,7 +90,7 @@ env > .environment
 	}, events)
 	assert.Equal(t, "できました", result.Reply)
 	assert.Empty(t, result.Hosts)
-	assert.Equal(t, []session.DelegationFile{{Path: "prompt.txt", Size: 18}, {Path: "result.csv", Size: 3}}, result.Files,
+	assert.Equal(t, []session.DelegationFile{{Path: "note.txt", Size: 5}, {Path: "result.csv", Size: 3}}, result.Files,
 		"入力と、道具が作ったファイルは含めないこと")
 	f, err := c.Workspaces.Open(sessionID, "result.csv")
 	require.NoError(t, err)
@@ -97,6 +99,9 @@ env > .environment
 	require.NoError(t, err)
 	assert.Equal(t, "ABC", string(content))
 
+	request, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".request"))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"（環境を作り直しました。前に作ったファイルと、追加で入れたソフトは消えています）\n\n大文字にして"}]}}`, string(request))
 	args, err := os.ReadFile(filepath.Join(c.Workspaces.root, sessionID, ".args"))
 	require.NoError(t, err)
 	assert.Contains(t, string(args), "--permission-mode bypassPermissions --model opus --resume claude-0")
@@ -104,6 +109,80 @@ env > .environment
 	require.NoError(t, err)
 	assert.Contains(t, string(env), "CLAUDE_CODE_ARTIFACT=1\n", "claude.aiのアーティファクトを読み書きできること")
 	assert.NotContains(t, string(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "アーティファクトも止まってしまうため、使わないこと")
+}
+
+// loopScript は、起動したまま依頼を受け続け、何回目の依頼かを答える。
+const loopScript = `
+n=0
+while read -r request; do
+  case "$request" in
+  *interrupt*) echo '{"type":"result","is_error":true,"subtype":"error_during_execution"}'; continue ;;
+  esac
+  n=$((n+1))
+  echo '{"type":"system","subtype":"init","model":"claude-opus-5-6","session_id":"claude-1"}'
+  case "$request" in *wait*) continue ;; esac
+  [ -f /tmp/marker ] && kept=残っている || kept=ない
+  touch /tmp/marker
+  echo "{\"type\":\"result\",\"result\":\"${n}回目 $kept $(echo "$*" | tail -n 1)\"}"
+done
+`
+
+func TestRun_KeepsTheEnvironmentBetweenTurns(t *testing.T) {
+	c := newTestClient(t, loopScript)
+	run := func(ctx context.Context, task Task) (reply string, booted bool, err error) {
+		result, err := c.Run(ctx, task, func(e Event) { booted = booted || e.Step != nil && e.Step.ID == startStepID })
+		return result.Reply, booted, err
+	}
+
+	reply, booted, err := run(t.Context(), manualTask("一"))
+	require.NoError(t, err)
+	assert.True(t, booted)
+	assert.Contains(t, reply, "1回目 ない")
+
+	next := manualTask("二")
+	next.Resume = "claude-1"
+	reply, booted, err = run(t.Context(), next)
+	require.NoError(t, err)
+	assert.False(t, booted, "起動し直さないこと")
+	assert.Contains(t, reply, "2回目 残っている")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := next
+	stopped.Prompt = "wait"
+	_, err = c.Run(ctx, stopped, func(e Event) {
+		if e.ClaudeSessionID != "" {
+			cancel()
+		}
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	reply, booted, err = run(t.Context(), next)
+	require.NoError(t, err)
+	assert.False(t, booted, "停止した後も、そのまま続けられること")
+	assert.Contains(t, reply, "4回目 残っている")
+
+	next.Settings.Model = "sonnet"
+	reply, booted, err = run(t.Context(), next)
+	require.NoError(t, err)
+	assert.False(t, booted)
+	assert.Contains(t, reply, "1回目 残っている", "設定が変わったら、VMを残してClaude Codeだけを起動し直すこと")
+	assert.Contains(t, reply, "--model sonnet --resume claude-1")
+
+	c.closeIdle()
+	_, booted, err = run(t.Context(), next)
+	require.NoError(t, err)
+	assert.True(t, booted)
+}
+
+func TestRun_LimitsIdleEnvironments(t *testing.T) {
+	c := newTestClient(t, loopScript)
+	for i := range maxIdle + 1 {
+		task := manualTask("x")
+		task.SessionID = fmt.Sprintf("20261226-120000-0000000%d", i)
+		_, err := c.Run(t.Context(), task, func(Event) {})
+		require.NoError(t, err)
+	}
+	assert.Len(t, c.lives, maxIdle)
+	assert.NotContains(t, c.lives, "20261226-120000-00000000", "古いものから止めること")
 }
 
 func TestRun_Failures(t *testing.T) {
@@ -117,7 +196,7 @@ func TestRun_Failures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := newTestClient(t, "echo draft > draft.txt\n"+tt.script)
+			c := newTestClient(t, readLine+"echo draft > draft.txt\n"+tt.script)
 			result, err := c.Run(t.Context(), manualTask("x"), func(Event) {})
 			taskErr, ok := errors.AsType[*TaskError](err)
 			require.True(t, ok, "got %v", err)
@@ -128,7 +207,7 @@ func TestRun_Failures(t *testing.T) {
 	}
 
 	t.Run("異常系: 結果を出さずに終わる", func(t *testing.T) {
-		c := newTestClient(t, "echo oops >&2; exit 3")
+		c := newTestClient(t, readLine+"echo oops >&2; exit 3")
 		_, err := c.Run(t.Context(), manualTask("x"), func(Event) {})
 		require.ErrorContains(t, err, "oops")
 	})
@@ -136,6 +215,8 @@ func TestRun_Failures(t *testing.T) {
 
 func TestRun_StopAndBusy(t *testing.T) {
 	c := newTestClient(t, initLine+"echo draft > draft.txt\nsleep 60\n")
+	interruptTimeout = 100 * time.Millisecond // 中断の指示に応じないプログラム
+	t.Cleanup(func() { interruptTimeout = 5 * time.Second })
 	ctx, cancel := context.WithCancel(t.Context())
 	started := time.Now()
 
@@ -159,7 +240,7 @@ func TestRun_StopAndBusy(t *testing.T) {
 
 func TestRun_AsksBeforeConnecting(t *testing.T) {
 	// 許可すれば502（テストでは接続先がない）、許可しなければ403になる。
-	const script = initLine + `
+	const script = readLine + initLine + `
 for host in pypi.org files.pythonhosted.org; do
   wget -q -T 20 -O /dev/null "http://$host/" 2>> log.txt
 done
@@ -288,12 +369,15 @@ not json
 {"type":"result","result":"一二"}
 `
 	var text strings.Builder
-	reply, err := readEvents(strings.NewReader(stream), func(e Event) {
+	parse := &parser{steps: map[string]session.DelegationStep{}, emit: func(e Event) {
 		assert.Nil(t, e.Step)
 		text.WriteString(e.Text)
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "一二", reply)
+	}}
+	p := &process{lines: make(chan streamLine)}
+	go p.read(t.Context(), strings.NewReader(stream))
+	for line := range p.lines {
+		parse.handle(line)
+	}
 	assert.Equal(t, "一\n\n二", text.String())
 }
 

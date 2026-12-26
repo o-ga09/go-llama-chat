@@ -87,6 +87,20 @@ describe("Claudeへの委任", () => {
     expect(await button("送信")).toBeInTheDocument();
   });
 
+  it("作業をせずに答えたときは、経過の枠を出さない", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やあ");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    const { delegation } = api.reply!.message;
+    api.reply!.update({ content: "こんにちは", delegation: { ...delegation!, status: "done" } });
+    api.reply!.finish();
+
+    await button("送信");
+    expect(screen.getByText("こんにちは")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "作業の経過" })).not.toBeInTheDocument();
+  });
+
   it("断ると、提案の代わりに手元のモデルの応答を表示する", async () => {
     const api = await renderApp();
     await send("集計して", csv);

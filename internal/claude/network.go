@@ -66,15 +66,15 @@ func GroupByID(id string) HostGroup {
 
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-// gate はVMから外への接続を、1回の作業の間だけ判断する。
+// gate はVMから外への接続を判断する。設定と尋ね方は、作業のたびに begin で受け取る。
 type gate struct {
-	ctx     context.Context
-	mode    Mode
-	allowed []string
-	ask     func(ctx context.Context, group HostGroup) bool
-	dial    dialFunc
+	ctx  context.Context
+	dial dialFunc
 
 	mu        sync.Mutex
+	settings  Settings
+	turn      context.Context // 作業していない間はnil
+	ask       func(ctx context.Context, group HostGroup) bool
 	decisions map[string]*decision
 	hosts     []string
 }
@@ -84,58 +84,78 @@ type decision struct {
 	ok   bool
 }
 
-func newGate(ctx context.Context, settings Settings, ask func(context.Context, HostGroup) bool) *gate {
-	return &gate{
-		ctx: ctx, mode: settings.Mode, allowed: settings.AllowedHosts, ask: ask,
-		dial: publicDialer.DialContext, decisions: map[string]*decision{},
+func newGate(ctx context.Context, settings Settings) *gate {
+	return &gate{ctx: ctx, dial: publicDialer.DialContext, settings: settings, decisions: map[string]*decision{}}
+}
+
+// begin は作業を始める。前の作業で許可した相手は引き継ぎ、断った相手はもう一度尋ねられるようにする。
+func (g *gate) begin(ctx context.Context, settings Settings, ask func(context.Context, HostGroup) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.settings, g.turn, g.ask, g.hosts = settings, ctx, ask, nil
+	for id, d := range g.decisions {
+		select {
+		case <-d.made:
+			if d.ok {
+				continue
+			}
+		default:
+		}
+		delete(g.decisions, id)
 	}
+}
+
+// end は作業を終え、作業中に接続した相手を返す。
+func (g *gate) end() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.turn, g.ask = nil, nil
+	return slices.Clone(g.hosts)
 }
 
 // permit は接続してよいかを返す。尋ねている間は、返事があるかctxが終わるまで待つ。
 // 同じまとまりの接続先には、1回の作業で一度しか尋ねない。
 func (g *gate) permit(ctx context.Context, host string) bool {
-	group := GroupOf(host)
-	g.mu.Lock()
-	d, ok := g.decisions[group.ID]
-	if !ok {
-		d = &decision{made: make(chan struct{})}
-		g.decisions[group.ID] = d
-		if g.mode.Asks() && !slices.Contains(g.allowed, group.ID) {
-			// 待ちきれずに接続をやめたプログラムが、許可の後にやり直せるよう、尋ね続ける。
-			go func() {
-				defer close(d.made)
-				d.ok = g.ask(g.ctx, group)
-			}()
-		} else {
-			d.ok = true
-			close(d.made)
-		}
-	}
-	g.mu.Unlock()
-
-	select {
-	case <-d.made:
-	case <-ctx.Done():
+	host = strings.ToLower(host)
+	if !g.allow(ctx, GroupOf(host)) {
 		return false
 	}
-	if d.ok {
-		g.record(strings.ToLower(host))
-	}
-	return d.ok
-}
-
-func (g *gate) record(host string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !slices.Contains(g.hosts, host) {
 		g.hosts = append(g.hosts, host)
 	}
+	return true
 }
 
-func (g *gate) contacted() []string {
+func (g *gate) allow(ctx context.Context, group HostGroup) bool {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Clone(g.hosts)
+	if !g.settings.Mode.Asks() || slices.Contains(g.settings.AllowedHosts, group.ID) {
+		g.mu.Unlock()
+		return true
+	}
+	d, ok := g.decisions[group.ID]
+	if !ok {
+		if g.turn == nil || g.ask == nil {
+			g.mu.Unlock()
+			return false // 裏で動き続けているプログラムの接続は、尋ねる相手がいない
+		}
+		d = &decision{made: make(chan struct{})}
+		g.decisions[group.ID] = d
+		// 待ちきれずに接続をやめたプログラムが、許可の後にやり直せるよう、尋ね続ける。
+		go func(ctx context.Context, ask func(context.Context, HostGroup) bool) {
+			defer close(d.made)
+			d.ok = ask(ctx, group)
+		}(g.turn, g.ask)
+	}
+	g.mu.Unlock()
+
+	select {
+	case <-d.made:
+		return d.ok
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // network はVMの接続の規則を作る。

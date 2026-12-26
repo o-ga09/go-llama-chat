@@ -1,13 +1,9 @@
 package claude
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"log/slog"
 	"path"
 	"regexp"
 	"strings"
@@ -17,10 +13,8 @@ import (
 )
 
 const (
-	maxEventBytes  = 32 << 20
-	maxStderrBytes = 8 << 10
-	maxCodeRunes   = 2000
-	startStepID    = "start"
+	maxCodeRunes = 2000
+	startStepID  = "start"
 )
 
 const systemPrompt = `ここは利用者のパソコンから隔離されたLinuxの中です。
@@ -69,94 +63,62 @@ type Result struct {
 }
 
 // Run は作業が終わるまで待つ。emitは、1つずつ順に呼ばれる。
+// 作業環境は残しておき、同じ会話の次の作業では起動を省く。
 func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result Result, err error) {
-	c.mu.Lock()
-	if c.running[task.SessionID] {
-		c.mu.Unlock()
-		return Result{}, ErrBusy
+	l, err := c.acquire(task.SessionID)
+	if err != nil {
+		return Result{}, err
 	}
-	c.running[task.SessionID] = true
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.running, task.SessionID)
-	}()
+	defer func() { c.release(task.SessionID, l) }()
 
+	hadFiles := c.Workspaces.Exists(task.SessionID)
 	workDir, before, err := c.Workspaces.prepare(task.SessionID, task.Inputs)
 	if err != nil {
 		return Result{}, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	g := newGate(ctx, task.Settings, task.Ask)
-	g.dial = c.dial
-
-	start := session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}
-	emit(Event{Step: &start})
-	vm, err := c.startMachine(g, workDir)
-	if err != nil {
-		return Result{}, err
+	prompt, booting := task.Prompt, l == nil
+	if booting {
+		step := session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepRunning}
+		emit(Event{Step: &step})
+		if l, err = c.start(task.SessionID, workDir, task.Settings); err != nil {
+			return Result{}, err
+		}
+		if task.Resume != "" {
+			prompt = workspaceNote(hadFiles) + prompt
+		}
 	}
-	// Claude Codeだけを止めても、起動したコマンドが残って出力が終わらないため、VMごと止める。
-	defer context.AfterFunc(ctx, func() { _ = vm.Close() })()
-	result.Reply, err = c.runClaude(ctx, vm, task, func(e Event) {
-		if e.ClaudeSessionID != "" {
-			done := start
-			done.Status = session.StepDone
-			emit(Event{Step: &done})
+	l.gate.begin(ctx, task.Settings, task.Ask)
+	reply, err := c.runTurn(ctx, l, task, prompt, func(e Event) {
+		if booting {
+			booting = false
+			emit(Event{Step: &session.DelegationStep{ID: startStepID, Label: "作業環境を起動", Status: session.StepDone}})
 		}
 		emit(e)
 	})
-	if closeErr := vm.Close(); closeErr != nil {
-		slog.Error("stop linux", "error", closeErr)
+	result = Result{Reply: reply, Hosts: l.gate.end()}
+	if taskErr, ok := errors.AsType[*TaskError](err); ok && taskErr.NeedsLogin {
+		c.mu.Lock()
+		c.account = nil
+		c.mu.Unlock()
 	}
-	result.Hosts = g.contacted()
 	files, listErr := c.Workspaces.changes(task.SessionID, before)
 	result.Files = files
 	return result, errors.Join(err, listErr)
 }
 
-func (c *Client) runClaude(ctx context.Context, vm *machine, task Task, emit func(Event)) (string, error) {
+func (c *Client) runTurn(ctx context.Context, l *live, task Task, prompt string, emit func(Event)) (string, error) {
 	args := []string{
-		"-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
 		"--append-system-prompt", systemPrompt,
 		"--permission-mode", string(guestMode(task.Settings.Mode)),
 	}
 	if task.Settings.Model != "" {
 		args = append(args, "--model", task.Settings.Model)
 	}
-	if task.Resume != "" {
-		args = append(args, "--resume", task.Resume)
-	}
-	cmd := vm.Command(vm.claude, args...)
-	cmd.Stdin = strings.NewReader(task.Prompt)
-	stderr := &tail{limit: maxStderrBytes}
-	cmd.Stderr = stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	if err := l.ensureProcess(ctx, args, task.Resume); err != nil {
 		return "", err
 	}
-	if err := cmd.Start(ctx); err != nil {
-		return "", fmt.Errorf("start claude: %w", err)
-	}
-	reply, readErr := readEvents(stdout, emit)
-	waitErr := cmd.Wait()
-	if err := ctx.Err(); err != nil {
-		return reply, err
-	}
-	if taskErr, ok := errors.AsType[*TaskError](readErr); ok {
-		if taskErr.NeedsLogin {
-			c.mu.Lock()
-			c.account = nil
-			c.mu.Unlock()
-		}
-		return reply, taskErr
-	}
-	if err := errors.Join(readErr, waitErr); err != nil {
-		return reply, fmt.Errorf("run claude: %w: %s", err, stderr)
-	}
-	return reply, nil
+	return l.turn(ctx, prompt, emit)
 }
 
 // guestMode は、VMの中のClaude Codeに渡す権限モードを返す。
@@ -168,32 +130,6 @@ func guestMode(m Mode) Mode {
 		return ModeAuto
 	}
 	return ModeBypass
-}
-
-// readEvents は、Claude Codeの出力を1行ずつ読み、最後の返答を返す。
-// https://code.claude.com/docs/en/headless
-func readEvents(r io.Reader, emit func(Event)) (reply string, err error) {
-	p := &parser{emit: emit, steps: map[string]session.DelegationStep{}}
-	lines := bufio.NewScanner(r)
-	lines.Buffer(nil, maxEventBytes)
-	for lines.Scan() {
-		var line streamLine
-		if err := json.Unmarshal(lines.Bytes(), &line); err != nil {
-			slog.Warn("skip unreadable claude output", "error", err)
-			continue
-		}
-		p.handle(line)
-	}
-	if err := lines.Err(); err != nil {
-		return "", fmt.Errorf("read claude output: %w", err)
-	}
-	if p.result == nil {
-		return "", errors.New("claude ended without a result")
-	}
-	if p.result.IsError {
-		return "", taskError(*p.result)
-	}
-	return p.result.Result, nil
 }
 
 type streamLine struct {
@@ -230,7 +166,6 @@ type contentBlock struct {
 type parser struct {
 	emit    func(Event)
 	steps   map[string]session.DelegationStep
-	result  *streamLine
 	started bool
 	hasText bool // 直前の手順の後に、返答が始まっている
 }
@@ -261,8 +196,6 @@ func (p *parser) handle(line streamLine) {
 		for _, block := range blocks {
 			p.block(block)
 		}
-	case "result":
-		p.result = &line
 	}
 }
 
@@ -371,19 +304,3 @@ func DisplayModel(id string) string {
 	}
 	return name
 }
-
-// tail は最後の数KBだけを残す。
-type tail struct {
-	limit int
-	data  []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.data = append(t.data, p...)
-	if over := len(t.data) - t.limit; over > 0 {
-		t.data = t.data[over:]
-	}
-	return len(p), nil
-}
-
-func (t *tail) String() string { return strings.TrimSpace(string(t.data)) }

@@ -176,6 +176,7 @@ export function DelegationProgress({ delegation }: { delegation: Delegation }) {
   const elapsed = useElapsed(startedAt, active);
   const [opened, setOpened] = useState(false);
   const showSteps = opened || status !== "done";
+  if (status === "done" && steps.length === 0) return null; // 起動も作業もせずに答えた
   const toggleLabel =
     status === "done"
       ? opened

@@ -90,6 +90,7 @@ func (c *Client) exec(ctx context.Context, args ...string) (linux.Result, error)
 // Logout はログイン情報を消す。
 func (c *Client) Logout(ctx context.Context) error {
 	c.cancelLogin()
+	c.closeIdle()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.account = nil
@@ -108,6 +109,7 @@ func (c *Client) Login(ctx context.Context, method LoginMethod) (string, error) 
 		return "", ErrInvalidSettings
 	}
 	c.cancelLogin()
+	c.closeIdle()
 
 	loginCtx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	urls := make(chan string, 1)

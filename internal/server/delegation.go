@@ -191,7 +191,7 @@ func (s *server) task(sessionID string, history []session.Message, message *sess
 	hasFiles := s.Workspaces.Exists(sessionID)
 	if ok.resume && d.ClaudeSessionID != "" {
 		task.Resume = d.ClaudeSessionID
-		task.Prompt = "中断した作業の続きを進めてください。\n\n" + workspaceNote(hasFiles)
+		task.Prompt = "中断した作業の続きを進めてください。"
 		if !hasFiles {
 			task.Inputs, _ = s.inputs(sessionID, request.Attachments, ok)
 		}
@@ -200,9 +200,6 @@ func (s *server) task(sessionID string, history []session.Message, message *sess
 
 	d.Sent = []string{sentMessage}
 	var prompt strings.Builder
-	if task.Resume != "" {
-		prompt.WriteString(workspaceNote(hasFiles) + "\n\n")
-	}
 	if ok.history && len(earlier) > 0 {
 		d.Sent = append(d.Sent, sentHistory)
 		prompt.WriteString("これまでの会話:\n\n")
@@ -240,14 +237,6 @@ func (s *server) inputs(sessionID string, attachments []session.Attachment, ok c
 		}})
 	}
 	return inputs, names
-}
-
-// workspaceNote は、前の作業の続きを頼むときに、環境の何が残っているかを伝える。
-func workspaceNote(hasFiles bool) string {
-	if hasFiles {
-		return "（環境を起動し直しました。作業フォルダーのファイルは残っていますが、追加で入れたソフトは消えています）"
-	}
-	return "（環境を作り直しました。前に作ったファイルと、追加で入れたソフトは消えています）"
 }
 
 // delegationRun は、1回の作業の経過を画面と履歴に反映する。

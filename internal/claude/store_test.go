@@ -190,7 +190,9 @@ func TestGate_Proxy(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	answer := make(chan bool)
-	g := newGate(t.Context(), Settings{Mode: ModeManual}, func(context.Context, HostGroup) bool { return <-answer })
+	g := newGate(t.Context(), Settings{Mode: ModeManual})
+	ask := func(context.Context, HostGroup) bool { return <-answer }
+	g.begin(t.Context(), Settings{Mode: ModeManual}, ask)
 	g.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
 	}
@@ -222,7 +224,23 @@ func TestGate_Proxy(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())
 	assert.Equal(t, http.StatusForbidden, res.StatusCode)
-	assert.Equal(t, []string{"example.com"}, g.contacted())
+	assert.Equal(t, []string{"example.com"}, g.end())
+
+	res, err = client.Get("http://denied.example/")
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	assert.Equal(t, http.StatusForbidden, res.StatusCode, "作業していない間は、尋ねずに断ること")
+
+	g.begin(t.Context(), Settings{Mode: ModeManual}, ask)
+	res, err = client.Get("http://example.com/")
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	assert.Equal(t, http.StatusOK, res.StatusCode, "前の作業で許可した相手は、尋ね直さないこと")
+	go func() { answer <- true }()
+	res, err = client.Get("http://denied.example/")
+	require.NoError(t, err)
+	require.NoError(t, res.Body.Close())
+	assert.Equal(t, http.StatusOK, res.StatusCode, "断った相手は、次の作業で尋ね直すこと")
 }
 
 func TestPublicDialer_RejectsPrivateAddresses(t *testing.T) {

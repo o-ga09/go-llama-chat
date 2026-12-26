@@ -33,7 +33,18 @@ type machine struct {
 }
 
 // startMachine はVMを起動する。workDir が空なら作業場所を渡さない。
-func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program) (_ *machine, err error) {
+//
+// パソコンの負荷が高いと、VMのネットワークの準備が間に合わずに失敗することがあるため、一度だけやり直す。
+func (c *Client) startMachine(g *gate, workDir string, programs ...linux.Program) (*machine, error) {
+	m, err := c.boot(g, workDir, programs)
+	if err == nil || errors.Is(err, ErrNotReady) {
+		return m, err
+	}
+	slog.Warn("start linux again", "error", err)
+	return c.boot(g, workDir, programs)
+}
+
+func (c *Client) boot(g *gate, workDir string, programs []linux.Program) (_ *machine, err error) {
 	image, claudePath, err := c.env.files()
 	if err != nil {
 		return nil, err
@@ -136,5 +147,5 @@ func (m *machine) Close() error {
 
 // claudeOnlyGate は、Claude Code自身の通信だけを許す。ログインの操作に使う。
 func claudeOnlyGate(ctx context.Context) *gate {
-	return newGate(ctx, Settings{Mode: ModeManual}, func(context.Context, HostGroup) bool { return false })
+	return newGate(ctx, Settings{Mode: ModeManual})
 }

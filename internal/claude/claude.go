@@ -71,6 +71,8 @@ type Client struct {
 	account *Account // nilなら未確認
 	login   *loginAttempt
 	running map[string]bool // 作業中の会話
+	lives   map[string]*live
+	closed  bool
 }
 
 // New はClientを作る。使い終わったら Close を呼ぶこと。
@@ -90,6 +92,7 @@ func New(cfg Config) (*Client, error) {
 		configDir:  cfg.ConfigDir,
 		dial:       publicDialer.DialContext,
 		running:    map[string]bool{},
+		lives:      map[string]*live{},
 	}, nil
 }
 
@@ -107,6 +110,10 @@ func PrepareEnvironment(ctx context.Context, cfg Config) error {
 // Close はログインを打ち切り、保存していない作業ファイルを消す。
 func (c *Client) Close() error {
 	c.cancelLogin()
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.closeIdle()
 	return errors.Join(c.env.close(), c.Workspaces.close())
 }
 
