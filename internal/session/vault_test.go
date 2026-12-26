@@ -83,6 +83,41 @@ tags:
 	assert.Len(t, entries, 2, "一時ファイルが残らないこと")
 }
 
+func TestVaultRepository_WritesAttachments(t *testing.T) {
+	repo, dir := newRepo(t)
+	s := session.New(baseTime)
+	s.Append(session.RoleUser, "見て", baseTime,
+		session.Attachment{ID: "0123456789abcdef.png", Name: "猫[1].png", MediaType: "image/png"},
+		session.Attachment{ID: "0123456789abcde0.mp4", Name: "動画.mp4", MediaType: "video/mp4"},
+		session.Attachment{ID: "0123456789abcde1.pdf", Name: "資料.pdf", MediaType: "application/pdf"},
+		session.Attachment{ID: "0123456789abcde2.zip", Name: "a.zip", MediaType: "application/zip"},
+	)
+	s.Append(session.RoleUser, "", baseTime, session.Attachment{ID: "0123456789abcde3.png", Name: "b.png", MediaType: "image/png"})
+	require.NoError(t, repo.Create(t.Context(), s))
+
+	got, err := repo.Get(t.Context(), s.ID)
+	require.NoError(t, err)
+	assert.Equal(t, s, got)
+
+	rawMD, err := os.ReadFile(filepath.Join(dir, s.ID+".md"))
+	require.NoError(t, err)
+	base := "attachments/" + s.ID + "/"
+	assert.Contains(t, string(rawMD), `
+## User
+
+![猫\[1\].png](`+base+`0123456789abcdef.png)
+![動画.mp4](`+base+`0123456789abcde0.mp4)
+![資料.pdf](`+base+`0123456789abcde1.pdf)
+[a.zip](`+base+`0123456789abcde2.zip)
+
+見て
+
+## User
+
+![b.png](`+base+`0123456789abcde3.png)
+`, "ノートからの相対パスで埋め込み、Obsidianで表示できること")
+}
+
 func TestVaultRepository_Get_NotFound(t *testing.T) {
 	repo, dir := newRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(dir), "secret.json"), []byte(`{"id":"secret"}`), 0o600))

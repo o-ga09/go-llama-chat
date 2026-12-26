@@ -196,6 +196,32 @@ func TestPrompt(t *testing.T) {
 		"<|im_start|>user\n質問2<|im_end|>\n<|im_start|>assistant\n", got)
 }
 
+func TestPrompt_Attachments(t *testing.T) {
+	image := session.Attachment{Name: "猫.png", MediaType: "image/png"}
+	pdf := session.Attachment{Name: "資料.pdf", MediaType: "application/pdf"}
+	const note = "（添付ファイル: 猫.png、資料.pdf。中身は読み取れません）"
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"正常系: 本文の前に、ファイル名と中身を読めないことを添える", "これは？", note + "\n\nこれは？"},
+		{"正常系: 添付だけの発言", "", note},
+	}
+	e := open(t, testModel{reply: "ok"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := user(tt.content)
+			m.Attachments = []session.Attachment{image, pdf}
+
+			prompt, err := e.prompt([]session.Message{m})
+
+			require.NoError(t, err)
+			assert.Contains(t, prompt, "user\n"+tt.want+"<|im_end|>")
+		})
+	}
+}
+
 func TestPrompt_DropsOldMessagesToFitContext(t *testing.T) {
 	e := open(t, testModel{reply: "a"}, func(c *config.LLM) { c.SystemPrompt = "SYSTEM" })
 	var history []session.Message

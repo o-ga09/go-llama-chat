@@ -21,22 +21,34 @@ type chatRequest struct {
 		Parts []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
+			// 以下は type が file のときだけ入る。URLはアップロード済みの添付を指す。
+			MediaType string `json:"mediaType"`
+			Filename  string `json:"filename"`
+			URL       string `json:"url"`
 		} `json:"parts"`
 	} `json:"messages"`
 }
 
-func (r chatRequest) prompt() (string, bool) {
+// prompt は末尾のユーザー発言の本文と添付を取り出す。どちらもなければfalseを返す。
+func (r chatRequest) prompt() (string, []session.Attachment, bool) {
 	if len(r.Messages) == 0 {
-		return "", false
+		return "", nil, false
 	}
 	last := r.Messages[len(r.Messages)-1]
 	var text strings.Builder
+	var attachments []session.Attachment
 	for _, part := range last.Parts {
-		if part.Type == "text" {
+		switch part.Type {
+		case "text":
 			text.WriteString(part.Text)
+		case "file":
+			// 別の会話や外部のURLはIDの形にならず、存在しない添付として扱われる。
+			id := strings.TrimPrefix(part.URL, attachmentsPath(r.ID))
+			attachments = append(attachments, session.NewAttachment(id, part.Filename, part.MediaType))
 		}
 	}
-	return text.String(), last.Role == session.RoleUser && strings.TrimSpace(text.String()) != ""
+	hasContent := strings.TrimSpace(text.String()) != "" || len(attachments) > 0
+	return text.String(), attachments, last.Role == session.RoleUser && hasContent
 }
 
 // chat はユーザー発言を保存し、応答をAI SDKのUI Message Stream形式で逐次返す。
@@ -46,13 +58,17 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	prompt, ok := req.prompt()
+	prompt, attachments, ok := req.prompt()
 	if !ok {
 		writeError(w, http.StatusBadRequest, "the last message must be a non-empty user message")
 		return
 	}
+	if err := s.checkAttachments(r.Context(), req.ID, attachments); err != nil {
+		writeAttachmentError(w, http.StatusBadRequest, err)
+		return
+	}
 	conversation, err := s.Sessions.Update(r.Context(), req.ID, func(s *session.Session) {
-		s.Append(session.RoleUser, prompt, time.Now())
+		s.Append(session.RoleUser, prompt, time.Now(), attachments...)
 	})
 	if err != nil {
 		writeRepositoryError(w, err)
