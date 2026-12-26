@@ -89,7 +89,6 @@ type Client struct {
 	repos     *repositories
 
 	mu      sync.Mutex
-	account *Account // nilなら未確認
 	login   *loginAttempt
 	running map[string]bool // 作業中の会話
 	lives   map[string]*live
@@ -166,18 +165,17 @@ func (s Status) Ready() bool {
 	return s.Environment.State == EnvironmentReady && s.Account.LoggedIn
 }
 
-// Status は準備の状況を返す。初回だけ、ログインの確認に1秒ほどかかる。
-func (c *Client) Status(ctx context.Context) (Status, error) {
+// Status は準備の状況を返す。作業環境は起動しない。
+func (c *Client) Status(context.Context) (Status, error) {
 	settings, err := c.Settings.Get()
 	if err != nil {
 		return Status{}, err
 	}
 	s := Status{Environment: c.env.status(), Settings: settings}
-	if s.Environment.State != EnvironmentReady {
-		return s, nil
+	if s.Environment.State == EnvironmentReady {
+		s.Account = c.Account()
 	}
-	s.Account, err = c.Account(ctx)
-	return s, err
+	return s, nil
 }
 
 // Prepare は環境のダウンロードを裏で始める。すでに準備済みなら、新しい版に更新する。

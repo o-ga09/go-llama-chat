@@ -34,7 +34,7 @@ func (c *Client) Repositories() []LocalRepository {
 	var config struct {
 		Projects map[string]json.RawMessage `json:"projects"`
 	}
-	if !readJSON(c.mcpConfig, &config) {
+	if readJSON(c.mcpConfig, &config) != nil {
 		return []LocalRepository{}
 	}
 	type used struct {
