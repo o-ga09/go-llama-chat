@@ -4,12 +4,18 @@ import { styled } from "./styled";
 
 export const ThreadRoot = styled(ThreadPrimitive.Root, "relative flex min-h-0 flex-1 flex-col");
 
-export const ThreadViewport = styled(ThreadPrimitive.Viewport, "min-h-0 flex-1 overflow-y-auto px-4");
+export const ThreadViewport = styled(
+  ThreadPrimitive.Viewport,
+  "min-h-0 flex-1 overflow-y-auto px-4",
+);
 
 export const MessageColumn = styled("div", "mx-auto w-full max-w-3xl space-y-8 py-8");
 
 /** 左右の余白2rem分だけ広げ、入力欄の幅を MessageColumn と揃える。 */
-export const ThreadFooter = styled("div", "relative mx-auto w-full max-w-[50rem] shrink-0 space-y-2 px-4 pb-4");
+export const ThreadFooter = styled(
+  "div",
+  "relative mx-auto w-full max-w-[50rem] shrink-0 space-y-2 px-4 pb-4",
+);
 
 export const ScrollToBottomButton = styled(
   ThreadPrimitive.ScrollToBottom,

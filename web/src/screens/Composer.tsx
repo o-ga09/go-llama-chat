@@ -20,7 +20,14 @@ export function Composer({ placeholder }: { placeholder: string }) {
   return (
     <>
       <ComposerRoot>
-        <ComposerInput aria-label="メッセージ" placeholder={placeholder} submitMode="ctrlEnter" minRows={2} maxRows={10} autoFocus />
+        <ComposerInput
+          aria-label="メッセージ"
+          placeholder={placeholder}
+          submitMode="ctrlEnter"
+          minRows={2}
+          maxRows={10}
+          autoFocus
+        />
         <ComposerToolbar>
           <ModelName>{model.data?.name}</ModelName>
           <AuiIf condition={(s) => !s.thread.isRunning}>

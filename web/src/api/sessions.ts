@@ -23,9 +23,13 @@ export const getModel = () => requestJson<Model>("/api/model");
 
 export const listSessions = () => requestJson<SessionSummary[]>("/api/sessions");
 
-export const getSession = (id: string) => requestJson<Session>(`/api/sessions/${encodeURIComponent(id)}`);
+export const getSession = (id: string) =>
+  requestJson<Session>(`/api/sessions/${encodeURIComponent(id)}`);
 
 export const createSession = () => requestJson<Session>("/api/sessions", { method: "POST" });
 
 export const setSessionPinned = (id: string, pinned: boolean) =>
-  requestJson<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}`, jsonBody("PATCH", { pinned }));
+  requestJson<SessionSummary>(
+    `/api/sessions/${encodeURIComponent(id)}`,
+    jsonBody("PATCH", { pinned }),
+  );

@@ -42,7 +42,9 @@ class FakeServer {
         new ReadableStream<Uint8Array>({
           start: (controller) => {
             this.stream = controller;
-            init?.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+            init?.signal?.addEventListener("abort", () =>
+              controller.error(new DOMException("aborted", "AbortError")),
+            );
           },
         }),
       );
@@ -51,7 +53,9 @@ class FakeServer {
       session.pinned = body.pinned;
       return Response.json(session);
     }
-    return session ? Response.json(session) : Response.json({ error: "not found" }, { status: 404 });
+    return session
+      ? Response.json(session)
+      : Response.json({ error: "not found" }, { status: 404 });
   };
 
   private append(role: "user" | "assistant", content: string) {
@@ -134,7 +138,9 @@ describe("App", () => {
     expect(await screen.findByText("前の発言")).toBeVisible();
     await send("続き");
 
-    await waitFor(() => expect(server.sessions[0]!.messages.map((m) => m.content)).toEqual(["前の発言", "続き"]));
+    await waitFor(() =>
+      expect(server.sessions[0]!.messages.map((m) => m.content)).toEqual(["前の発言", "続き"]),
+    );
     expect(server.sessions).toHaveLength(1);
   });
 

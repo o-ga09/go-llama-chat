@@ -5,7 +5,10 @@ export const SidebarRoot = styled(
   "flex w-64 shrink-0 flex-col border-r border-line bg-sidebar max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-10 max-md:shadow-xl",
 );
 
-export const SidebarHeader = styled("div", "flex h-14 shrink-0 items-center justify-between pr-3 pl-4");
+export const SidebarHeader = styled(
+  "div",
+  "flex h-14 shrink-0 items-center justify-between pr-3 pl-4",
+);
 
 export const Brand = styled("p", "flex items-center gap-2 font-semibold");
 
@@ -18,7 +21,10 @@ export const SidebarScroll = styled("div", "min-h-0 flex-1 overflow-y-auto px-2 
 
 export const SessionSection = styled("section", "mt-5");
 
-export const SectionTitle = styled("h2", "flex items-center gap-1.5 px-3 pb-1.5 text-xs text-muted");
+export const SectionTitle = styled(
+  "h2",
+  "flex items-center gap-1.5 px-3 pb-1.5 text-xs text-muted",
+);
 
 export const SectionEmpty = styled("p", "px-3 py-1.5 text-xs text-muted");
 
@@ -36,7 +42,10 @@ export const SessionButton = styled(
 
 export const SessionText = styled("span", "min-w-0");
 
-export const SessionTitle = styled("span", "block truncate group-has-aria-[current=true]:font-semibold");
+export const SessionTitle = styled(
+  "span",
+  "block truncate group-has-aria-[current=true]:font-semibold",
+);
 
 export const SessionTime = styled("time", "block text-xs text-muted");
 

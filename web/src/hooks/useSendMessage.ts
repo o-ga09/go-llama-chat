@@ -64,7 +64,16 @@ export function useSendMessage() {
     select: (mutation) => (mutation.state.variables as SendMessageInput).sessionId,
   });
 
-  const cancel = useCallback((sessionId: string) => controllers.current.get(sessionId)?.abort(), []);
+  const cancel = useCallback(
+    (sessionId: string) => controllers.current.get(sessionId)?.abort(),
+    [],
+  );
 
-  return { send: mutateAsync, cancel, runningSessionIds, error, failedSessionId: error ? variables?.sessionId : undefined };
+  return {
+    send: mutateAsync,
+    cancel,
+    runningSessionIds,
+    error,
+    failedSessionId: error ? variables?.sessionId : undefined,
+  };
 }

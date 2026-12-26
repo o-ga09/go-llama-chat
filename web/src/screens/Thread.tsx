@@ -1,8 +1,20 @@
 import { ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDown } from "lucide-react";
 import type { ReactNode } from "react";
-import { Welcome, WelcomeComposer, WelcomeHeading, WelcomeLead, WelcomeTitle } from "../components/ui/composer";
-import { MessageColumn, ScrollToBottomButton, ThreadFooter, ThreadRoot, ThreadViewport } from "../components/ui/thread";
+import {
+  Welcome,
+  WelcomeComposer,
+  WelcomeHeading,
+  WelcomeLead,
+  WelcomeTitle,
+} from "../components/ui/composer";
+import {
+  MessageColumn,
+  ScrollToBottomButton,
+  ThreadFooter,
+  ThreadRoot,
+  ThreadViewport,
+} from "../components/ui/thread";
 import { Composer } from "./Composer";
 import { AssistantMessage, UserMessage } from "./Message";
 

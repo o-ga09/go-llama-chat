@@ -35,8 +35,14 @@ export const SendButton = styled(ComposerPrimitive.Send, roundButton);
 
 export const StopButton = styled(ComposerPrimitive.Cancel, roundButton);
 
-export const ShortcutHint = styled("p", "flex items-center justify-center gap-4 text-xs text-muted");
+export const ShortcutHint = styled(
+  "p",
+  "flex items-center justify-center gap-4 text-xs text-muted",
+);
 
 export const Shortcut = styled("span", "inline-flex items-center gap-1");
 
-export const Key = styled("kbd", "rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[11px]");
+export const Key = styled(
+  "kbd",
+  "rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[11px]",
+);

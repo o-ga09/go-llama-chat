@@ -48,7 +48,9 @@ describe("streamChat", () => {
   });
 
   it("errorイベントを受け取ったらそのメッセージで失敗する", async () => {
-    respondWith([encoder.encode('data: {"type":"error","errorText":"生成に失敗"}\n\ndata: [DONE]\n\n')]);
+    respondWith([
+      encoder.encode('data: {"type":"error","errorText":"生成に失敗"}\n\ndata: [DONE]\n\n'),
+    ]);
     await expect(collect(await streamChat(input))).rejects.toThrow("生成に失敗");
   });
 

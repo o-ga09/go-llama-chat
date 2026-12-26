@@ -1,7 +1,14 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { PanelLeft } from "lucide-react";
 import { useState } from "react";
-import { Alert, AppShell, IconButton, MainPane, PaneHeader, PaneTitle } from "../components/ui/layout";
+import {
+  Alert,
+  AppShell,
+  IconButton,
+  MainPane,
+  PaneHeader,
+  PaneTitle,
+} from "../components/ui/layout";
 import { useChatRuntime } from "../hooks/useChatRuntime";
 import { useSessionList } from "../hooks/useSessions";
 import { Sidebar } from "./Sidebar";

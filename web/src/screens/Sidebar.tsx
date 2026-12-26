@@ -82,11 +82,16 @@ function SessionGroup({ icon, title, empty, sessions, selectedId, onSelect }: Se
       <SessionItems>
         {sessions.map((session) => (
           <SessionItem key={session.id}>
-            <SessionButton aria-current={session.id === selectedId} onClick={() => onSelect(session.id)}>
+            <SessionButton
+              aria-current={session.id === selectedId}
+              onClick={() => onSelect(session.id)}
+            >
               <MessageCircle size={16} />
               <SessionText>
                 <SessionTitle>{session.title}</SessionTitle>
-                <SessionTime dateTime={session.updatedAt}>{relativeTime(session.updatedAt)}</SessionTime>
+                <SessionTime dateTime={session.updatedAt}>
+                  {relativeTime(session.updatedAt)}
+                </SessionTime>
               </SessionText>
             </SessionButton>
             <PinButton

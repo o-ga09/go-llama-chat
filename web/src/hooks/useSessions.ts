@@ -1,5 +1,11 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createSession, getModel, getSession, listSessions, setSessionPinned } from "../api/sessions";
+import {
+  createSession,
+  getModel,
+  getSession,
+  listSessions,
+  setSessionPinned,
+} from "../api/sessions";
 import { queryKeys } from "./queryKeys";
 
 export function useModel() {

@@ -16,7 +16,11 @@ type StreamEvent =
  * 発言を送り、応答テキストの差分を順に返す。
  * サーバーが発言を受け付けた時点で解決し、受け付けられなければ ApiError で失敗する。
  */
-export async function streamChat({ sessionId, text, signal }: ChatInput): Promise<AsyncGenerator<string>> {
+export async function streamChat({
+  sessionId,
+  text,
+  signal,
+}: ChatInput): Promise<AsyncGenerator<string>> {
   const response = await request("/api/chat", {
     ...jsonBody("POST", {
       id: sessionId,
