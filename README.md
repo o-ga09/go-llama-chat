@@ -41,7 +41,7 @@ cd web && npm run dev                       # http://localhost:5173 （/api は8
 
 ```sh
 go test -race ./... && golangci-lint run ./...
-cd web && npm test && npm run typecheck && npm run lint
+cd web && npm test && npm run typecheck && npm run lint && npm run format:check
 ```
 
-画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（ESLintで検査しています）。
+画面の見た目は `web/src/components/ui` に定義します。`web/src/screens` などの画面コンポーネントには `className` を書きません（oxlintで検査しています）。
