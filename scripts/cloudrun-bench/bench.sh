@@ -6,6 +6,7 @@
 #   ./bench.sh setup     レジストリ、権限のないサービスアカウント、ジョブ、非公開のサービスを作る
 #   ./bench.sh measure   計測し、結果を out/results に集める（part を指定すると、その分だけ）
 #   ./bench.sh rerun 2 boot boot   指定したCPU数のジョブだけを、今の設定で測り直す
+#   ./bench.sh cached    作り直したイメージで、キャッシュありの計測だけをする
 #   ./bench.sh collect   ログだけを集め直す
 #   ./bench.sh clean     setup で作ったものだけを消す
 #
@@ -31,6 +32,9 @@ need_project() {
 # 作業環境のLinuxが起動時に4GiBを確保するため、4GiBのジョブでは起動に失敗する。
 memory_for() { case $1 in 2 | 4) echo 8Gi ;; 8) echo 16Gi ;; esac }
 
+# copy は、Macではファイルの実体を共有し、ディスクを使わない。
+copy() { if [ "$(uname)" = Darwin ]; then cp -Rc "$@"; else cp -R "$@"; fi; }
+
 build() {
   local root cache stage=$OUT/image
   root=$(git rev-parse --show-toplevel)
@@ -42,10 +46,10 @@ build() {
   say "ファイルを集める"
   rm -rf "$stage" && mkdir -p "$stage/bench" "$stage/cache"
   # 作業環境のLinuxはarm64を再現したものなので、Macで取得したものをx86でもそのまま使える。
-  local clone="cp -R"
-  [ "$(uname)" = Darwin ] && clone="cp -Rc" # 複製にディスクを使わない
-  $clone "$cache/environment.json" "$cache/linux.img" "$cache/tools" "$cache/claude-code" "$stage/cache/"
-  $clone "$MODEL" "$stage/model.gguf"
+  copy "$cache/environment.json" "$cache/linux.img" "$cache/tools" "$cache/claude-code" "$stage/cache/"
+  copy "$MODEL" "$stage/model.gguf"
+  [ -f "$OUT/guest-cache.tar" ] || prime "$cache"
+  copy "$OUT/guest-cache.tar" "$stage/guest-cache.tar"
   cp Dockerfile "$stage/" && cp entrypoint.sh "$stage/bench/"
   git -C "$root" archive HEAD -o "$stage/bench/source.tar"
   (
@@ -59,6 +63,21 @@ build() {
   say "イメージを作る"
   docker build --platform linux/amd64 --provenance=false --sbom=false -t "$LOCAL_IMAGE" "$stage"
   rm -rf "$stage" # Go本体のソースを含み、残すとリポジトリの go test ./... に混ざる
+}
+
+# prime は、キャッシュありの計測で使うパッケージとビルドのキャッシュを、手元の作業環境で作る（10分ほど）。
+prime() {
+  local cache=$1 work=$OUT/prime root
+  root=$(git rev-parse --show-toplevel)
+  say "キャッシュを作る"
+  mkdir -p "$work/cache"
+  copy "$cache/environment.json" "$cache/linux.img" "$cache/tools" "$cache/claude-code" "$work/cache/"
+  git -C "$root" archive HEAD -o "$work/source.tar"
+  (cd "$root" && go test -c -tags cloudbench -o "$work/claude.test" ./internal/claude)
+  CLOUDBENCH_CACHE=$work/cache CLOUDBENCH_SOURCE=$work/source.tar \
+    "$work/claude.test" -test.run '^TestCloud(Go|Web)$' -test.timeout 30m
+  COPYFILE_DISABLE=1 tar --no-xattrs -cf "$OUT/guest-cache.tar" -C "$work/cache/guest-cache" .
+  chmod -R u+w "$work" && rm -rf "$work"
 }
 
 setup() {
@@ -207,6 +226,23 @@ rerun() {
   collect
 }
 
+# cached は、作り直したイメージを送り、キャッシュありの計測だけをする。ほかの計測の途中でも使える。
+cached() {
+  need_project
+  mkdir -p "$RESULTS"
+  say "イメージを送る（増えた分だけ）"
+  docker tag "$LOCAL_IMAGE" "$IMAGE"
+  docker push "$IMAGE"
+  local cpu
+  for cpu in 2 4; do
+    gc run jobs update "$NAME-$cpu" --region "$REGION" --image "$IMAGE" --memory "$(memory_for "$cpu")"
+    executions "$cpu" cached_go cached_web &
+  done
+  wait
+  sleep 30
+  collect
+}
+
 clean() {
   need_project
   local cpu
@@ -222,12 +258,12 @@ clean() {
 }
 
 case "${1:-}" in
-build | setup | collect | clean) "$1" ;;
+build | setup | cached | collect | clean) "$1" ;;
 measure) measure "${2:-all}" ;;
 rerun)
   [ $# -ge 3 ] || die "例: ./bench.sh rerun 2 boot boot"
   shift
   rerun "$@"
   ;;
-*) sed -n '2,13s/^# \{0,1\}//p' "$(basename "$0")"; exit 2 ;;
+*) sed -n '2,14s/^# \{0,1\}//p' "$(basename "$0")"; exit 2 ;;
 esac

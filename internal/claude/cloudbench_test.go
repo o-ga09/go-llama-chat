@@ -5,6 +5,7 @@ package claude
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -24,9 +25,7 @@ func newBenchClient(t *testing.T) *Client {
 	dir := t.TempDir()
 	cfg, err := DefaultConfig(filepath.Join(dir, "vault"))
 	require.NoError(t, err)
-	if cache := os.Getenv("CLOUDBENCH_CACHE"); cache != "" {
-		cfg.CacheDir = cache
-	}
+	cfg.CacheDir = benchCacheDir(t)
 	// 計測するマシンの設定やログイン情報は使わない。
 	cfg.ConfigDir, cfg.DataDir = filepath.Join(dir, "config"), filepath.Join(dir, "data")
 	cfg.UserDir, cfg.UserMCP = filepath.Join(dir, "none"), filepath.Join(dir, "none.json")
@@ -36,6 +35,16 @@ func newBenchClient(t *testing.T) *Client {
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
 	require.Equal(t, EnvironmentReady, c.env.status().State, "先に server -prepare-claude を実行すること")
 	return c
+}
+
+func benchCacheDir(t *testing.T) string {
+	t.Helper()
+	if dir := os.Getenv("CLOUDBENCH_CACHE"); dir != "" {
+		return dir
+	}
+	cfg, err := DefaultConfig("")
+	require.NoError(t, err)
+	return cfg.CacheDir
 }
 
 func benchLaunch(t *testing.T, c *Client, inputs ...Input) *live {
@@ -104,14 +113,15 @@ func TestCloudJIT(t *testing.T) {
 
 type benchStep struct{ name, script string }
 
+const goPackages = "./internal/session ./internal/profile ./internal/config"
+
 // TestCloudGo は、作業環境の中で、このリポジトリのGoのビルドとテストにかかる時間を測る。
 func TestCloudGo(t *testing.T) {
-	const packages = "./internal/session ./internal/profile ./internal/config"
 	benchWork(t, "go", []benchStep{
-		{"download", "go list -deps -test " + packages + " > /dev/null"},
-		{"build_cold", "go build " + packages},
-		{"test_cold", "go test " + packages},
-		{"test_again", "go test -count=1 " + packages},
+		{"download", "go list -deps -test " + goPackages + " > /dev/null"},
+		{"build_cold", "go build " + goPackages},
+		{"test_cold", "go test " + goPackages},
+		{"test_again", "go test -count=1 " + goPackages},
 	})
 }
 
@@ -123,6 +133,49 @@ func TestCloudWeb(t *testing.T) {
 		{"test", "cd web && pnpm test"},
 		{"build", "cd web && pnpm build"},
 	})
+}
+
+// touchGo は、パッケージの中身を実際に変える。コメントを足すだけでは、使う側がコンパイルし直されない。
+const touchGo = `printf '\nfunc benchTouched() string { return "x" }\n' >> `
+
+// TestCloudCachedGo は、保存しておいたキャッシュを戻した後に、Goのビルドとテストにかかる時間を測る。
+func TestCloudCachedGo(t *testing.T) {
+	restoreCache(t, "cached_go")
+	benchWork(t, "cached_go", []benchStep{
+		{"build", "go build " + goPackages},
+		{"test_unchanged", "go test " + goPackages},
+		{"test_one_after_edit", touchGo + "internal/session/markdown.go && go test ./internal/session"},
+		{"test_all_after_edit", touchGo + "internal/atomicfile/atomicfile.go && go test " + goPackages},
+	})
+}
+
+// TestCloudCachedWeb は、保存しておいたキャッシュを戻した後に、画面のテストにかかる時間を測る。
+func TestCloudCachedWeb(t *testing.T) {
+	restoreCache(t, "cached_web")
+	const typecheck = "pnpm exec tsc --noEmit --incremental --tsBuildInfoFile /tmp/tsbuildinfo"
+	benchWork(t, "cached_web", []benchStep{
+		{"install", "cd web && pnpm install --frozen-lockfile --offline"},
+		{"test_small", "cd web && pnpm exec vitest run src/lib/relativeTime.test.ts"},
+		{"test_screen", "cd web && pnpm exec vitest run src/Profile.test.tsx"},
+		{"typecheck_first", "cd web && " + typecheck},
+		{"typecheck_after_edit", "cd web && printf '\nexport const benchTouched = 1\n' >> src/lib/fileSize.ts && " + typecheck},
+	})
+}
+
+// restoreCache は、bench.sh が手元で作ったパッケージとビルドのキャッシュを、作業環境に見せる場所に展開する。
+// 作業環境はどのマシンでも同じArmのLinuxなので、Macで作ったものをx86でも使える。
+func restoreCache(t *testing.T, kind string) {
+	t.Helper()
+	archive := os.Getenv("CLOUDBENCH_GUEST_CACHE")
+	require.NotEmpty(t, archive, "CLOUDBENCH_GUEST_CACHE に、キャッシュのtarを指定すること")
+	dir := filepath.Join(benchCacheDir(t), "guest-cache")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	started := time.Now()
+	out, err := exec.Command("tar", "-xf", archive, "--no-same-owner", "-C", dir).CombinedOutput()
+	require.NoError(t, err, string(out))
+	info, err := os.Stat(archive)
+	require.NoError(t, err)
+	cloudbench.Report(kind+".restore", map[string]any{"seconds": time.Since(started), "mib": info.Size() >> 20})
 }
 
 func benchWork(t *testing.T, kind string, steps []benchStep) {
