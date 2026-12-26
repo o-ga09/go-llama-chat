@@ -175,17 +175,26 @@ service() {
   done
 }
 
+job_log() {
+  gc logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$1\"" \
+    --freshness 1d --limit 5000 --order asc --format json > "$2.tmp"
+  # 終わった直後はまだ読めないことがある。その場合は、次の collect で集め直す。
+  if [ "$(jq length "$2.tmp")" -gt 0 ]; then mv "$2.tmp" "$2"; else rm "$2.tmp"; fi
+  echo "$([ -e "$2" ] && jq length "$2" || echo 0) 行: $1" >&2
+}
+
 collect() {
   need_project
   say "ログを集める"
   local file id
   for file in "$RESULTS"/*.execution.json; do
     [ -e "$file" ] || continue
+    [ -s "${file%.execution.json}.log.json" ] && continue # 集め終わったもの
     id=$(jq -r .metadata.name "$file")
-    gc logging read "resource.type=\"cloud_run_job\" AND labels.\"run.googleapis.com/execution_name\"=\"$id\"" \
-      --freshness 7d --limit 5000 --order asc --format json > "${file%.execution.json}.log.json"
-    echo "$(jq length "${file%.execution.json}.log.json") 行: $id" >&2
+    job_log "$id" "${file%.execution.json}.log.json" &
+    [ "$(jobs -r | wc -l)" -lt 6 ] || wait
   done
+  wait
   gc logging read "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$NAME\"" \
     --freshness 7d --limit 5000 --order asc --format json > "$RESULTS/service.log.json"
 }

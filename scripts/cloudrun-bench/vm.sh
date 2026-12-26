@@ -69,11 +69,14 @@ run_vm() {
 
 measure() {
   need_project
-  docker image inspect "$NAME:arm" > /dev/null 2>&1 || die "先に build を実行してください"
+  docker image inspect "$NAME:arm" "$NAME:local" > /dev/null 2>&1 ||
+    die "先に ./bench.sh build と ./vm.sh build を実行してください"
   gc services list --enabled --format='value(config.name)' | grep -qx compute.googleapis.com ||
     die "compute.googleapis.com が無効です。有効にするなら: gcloud services enable compute.googleapis.com --project $PROJECT_ID"
   mkdir -p "$RESULTS"
   say "イメージを送る"
+  # VMは、作業環境やキャッシュをx86のイメージから取り出す。bench.sh が送る前でも動くように、ここでも送る。
+  docker tag "$NAME:local" "$REGISTRY/bench:latest" && docker push "$REGISTRY/bench:latest"
   docker tag "$NAME:arm" "$REGISTRY/arm:latest" && docker push "$REGISTRY/arm:latest"
   gc artifacts repositories add-iam-policy-binding "$NAME" --location "$REGION" \
     --member "serviceAccount:$ACCOUNT" --role roles/artifactregistry.reader > /dev/null
