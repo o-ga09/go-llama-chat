@@ -92,7 +92,7 @@ function EnvironmentRow({ environment, onPrepare }: EnvironmentRowProps) {
   const note = {
     empty: hostClaude
       ? "Linuxと道具を入れます。約300MBです。Claude Codeは、入っているものを使います。"
-      : "Linux、道具、Claude Codeを入れます。約450MBです。",
+      : "Linux、道具、Claude Codeを入れます。450〜610MBほどです。",
     preparing: downloading
       ? `${megabytes(loadedBytes)} / ${megabytes(totalBytes)}MB`
       : "準備しています…",
@@ -143,7 +143,7 @@ function AccountRow({ account, onLogout }: AccountRowProps) {
     const tab = window.open("", "_blank");
     if (tab) {
       tab.opener = null;
-      // クラウドでは、作業環境の起動に数十秒かかる。
+      // Claude CodeがURLを出すまで、数秒かかる。
       tab.document.body.textContent = "ログイン画面を準備しています…";
     }
     try {

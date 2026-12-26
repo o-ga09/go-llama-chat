@@ -11,19 +11,25 @@ import (
 // guestInterpreter は、作業に使うLinux（Debianのarm64版）にある動的リンカ。
 const guestInterpreter = "/lib/ld-linux-aarch64.so.1"
 
-// findHostClaude は、すでに入っているClaude Codeのうち、VMの中でも動くものを探す。なければ空を返す。
-// npmやインストーラーで入れたLinuxのホストで見つかる。Mac版やWindows版は、VMの中では動かない。
-func findHostClaude() string {
+// findNativeClaude は、このパソコンに入っているClaude Codeを探す。なければ空を返す。
+// 更新で消えることがあるため、リンクの先は調べない。
+func findNativeClaude() string {
 	path, err := exec.LookPath("claude")
 	if err != nil {
 		return ""
 	}
-	// PATHにあるのは多くの場合リンクで、VMにはその先のフォルダーを見せる。
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
+	if path, err = filepath.Abs(path); err != nil {
 		return ""
 	}
-	if path, err = filepath.Abs(path); err != nil || !runsInGuest(path) {
+	return path
+}
+
+// findHostClaude は、すでに入っているClaude Codeのうち、VMの中でも動くものを探す。なければ空を返す。
+// npmやインストーラーで入れたLinuxのホストで見つかる。Mac版やWindows版は、VMの中では動かない。
+func findHostClaude() string {
+	// PATHにあるのは多くの場合リンクで、VMにはその先のフォルダーを見せる。
+	path, err := filepath.EvalSymlinks(findNativeClaude())
+	if err != nil || !runsInGuest(path) {
 		return ""
 	}
 	return path

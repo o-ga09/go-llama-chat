@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -81,6 +82,26 @@ func TestSavedLogin(t *testing.T) {
 	first.loadLogin()
 	assert.Equal(t, Account{}, first.Account())
 	assert.Equal(t, Account{}, newClientOn(t, store).Account())
+}
+
+func TestSavedLogin_DoesNotFollowLinks(t *testing.T) {
+	// 作業環境のプログラムは、設定の置き場所に、ホストのファイルを指すリンクを作れる。
+	const secret = `{"mcpServers":{"x":{"env":{"TOKEN":"host-secret"}}},"oauthAccount":{"emailAddress":"host-secret"}}`
+	host, store := t.TempDir(), t.TempDir()
+	writeFiles(t, host, map[string]string{"secret.json": secret})
+	c := newClientOn(t, store)
+	for _, name := range []string{credentialsFile, accountFile} {
+		require.NoError(t, errors.Join(os.RemoveAll(filepath.Join(c.configDir, name)), os.Symlink(filepath.Join(host, "secret.json"), filepath.Join(c.configDir, name))))
+	}
+
+	c.saveLogin()
+	assert.Empty(t, listFiles(t, store))
+	assert.NotContains(t, c.Account().Email, "host-secret")
+	require.NoError(t, writeLogin(c.configDir, []byte(`{"credentials":`+claudeLogin+`}`)))
+
+	assert.JSONEq(t, claudeLogin, readFile(t, c.configDir, credentialsFile))
+	assert.JSONEq(t, `{}`, readFile(t, c.configDir, accountFile), "リンクの先の中身を写さないこと")
+	assert.JSONEq(t, secret, readFile(t, host, "secret.json"), "リンクの先に書き込まないこと")
 }
 
 func TestSavedLogin_KeepsRefreshedTokens(t *testing.T) {

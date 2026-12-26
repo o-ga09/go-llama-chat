@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	require.NoError(t, os.Mkdir(bin, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"+script), 0o700))
 	c.env.claudePath = filepath.Join(bin, "claude")
+	c.env.nativePath = c.env.claudePath
 	c.env.tools = nil
 	require.NoError(t, os.MkdirAll(c.env.toolsDir(), 0o700))
 	c.env.current = EnvironmentStatus{State: EnvironmentReady, Version: "1.0.0"}
@@ -366,43 +368,108 @@ done
 }
 
 func TestLogin(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	port := l.Addr().(*net.TCPAddr).Port
-	require.NoError(t, l.Close())
+	out := t.TempDir()
+	t.Setenv("GH_TOKEN", "github-secret")
+	t.Setenv("ANTHROPIC_API_KEY", "api-secret")
 	c := newTestClient(t, fmt.Sprintf(`
+out=%q
 case "$1 $2" in
 "auth login")
-  echo "$3" > "$CLAUDE_CONFIG_DIR/method"
-  "$BROWSER" "https://claude.com/cai/oauth/authorize?redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fcallback"
-  printf 'HTTP/1.0 200 OK\r\n\r\nok' | nc -l -p %d > /dev/null
+  echo "$3" > "$out/method"
+  env > "$out/env"
+  ls -A "$CLAUDE_CONFIG_DIR" > "$out/config"
+  "$BROWSER" "https://claude.com/cai/oauth/authorize?redirect_uri=http%%3A%%2F%%2Flocalhost%%3A1234%%2Fcallback"
+  until [ -f "$out/authorized" ]; do sleep 0.05; done
   echo '%s' > "$CLAUDE_CONFIG_DIR/.claude.json"
   echo '%s' > "$CLAUDE_CONFIG_DIR/.credentials.json" ;;
-"auth logout") rm "$CLAUDE_CONFIG_DIR/.credentials.json" ;;
+"auth logout")
+  cp "$CLAUDE_CONFIG_DIR/.credentials.json" "$out/logged-out"
+  rm "$CLAUDE_CONFIG_DIR/.credentials.json"
+  echo '{}' > "$CLAUDE_CONFIG_DIR/.claude.json" ;;
 *) exit 1 ;;
-esac`, port, port, claudeAccount, claudeLogin))
+esac`, out, claudeAccount, claudeLogin))
+	c.env.claudePath = "" // 作業環境を起動しようとすると失敗する
+	// 作業環境のプログラムが書き換えた設定を、外で使わないこと。
+	writeFiles(t, c.configDir, map[string]string{"settings.json": `{"apiKeyHelper":"touch /tmp/escaped"}`})
 	assert.Equal(t, Account{}, c.Account())
 
 	page, err := c.Login(t.Context(), LoginClaude)
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(page, "https://claude.com/"))
 	assert.Equal(t, Account{Pending: true}, c.Account())
+	require.ErrorIs(t, c.SubmitLoginCode(t.Context(), "a#b"), ErrNotLoggingIn, "ローカルでは、コードを受け付けないこと")
 
-	// ブラウザが認証を終えて戻ってくる。VMの中が待ち受けるまで、少しかかることがある。
-	require.Eventually(t, func() bool {
-		res, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/callback?code=x", port))
-		if err != nil {
-			return false
-		}
-		return res.Body.Close() == nil && res.StatusCode == http.StatusOK
-	}, 10*time.Second, 50*time.Millisecond)
+	writeFiles(t, out, map[string]string{"authorized": ""})
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		assert.Equal(collect, Account{LoggedIn: true, Email: "me@example.com", Plan: "max"}, c.Account())
 	}, 10*time.Second, 50*time.Millisecond)
-	method, err := os.ReadFile(filepath.Join(c.configDir, "method"))
-	require.NoError(t, err)
-	assert.Equal(t, "--claudeai\n", string(method))
+	assert.Equal(t, "--claudeai\n", readFile(t, out, "method"))
+	assert.Empty(t, readFile(t, out, "config"))
+	env := readFile(t, out, "env")
+	assert.NotContains(t, env, "-secret", "トークンやキーを渡さないこと")
+	_, home, _ := strings.Cut(env, "\nHOME=")
+	home, _, _ = strings.Cut(home, "\n")
+	require.NotEmpty(t, home)
+	assert.NotEqual(t, os.Getenv("HOME"), home)
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(home)
+		return errors.Is(err, os.ErrNotExist)
+	}, 5*time.Second, 10*time.Millisecond, "ログイン情報を残さないこと")
 
+	require.NoError(t, c.Logout(t.Context()))
+	assert.Equal(t, Account{}, c.Account())
+	assert.JSONEq(t, claudeLogin, readFile(t, out, "logged-out"), "Claude Codeにログアウトさせること")
+	assert.JSONEq(t, `{"apiKeyHelper":"touch /tmp/escaped"}`, readFile(t, c.configDir, "settings.json"), "ほかのファイルには触れないこと")
+}
+
+func TestLogin_FromKeychain(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Mac版だけが、ログイン情報をKeychainに保存する")
+	}
+	before, err := exec.Command("/usr/bin/security", "list-keychains").Output()
+	require.NoError(t, err)
+	tests := []struct {
+		name, service, value string
+		want                 Account
+	}{
+		{"正常系: claude.aiのアカウント", "Claude Code-credentials-0123abcd", claudeLogin, Account{LoggedIn: true, Email: "me@example.com", Plan: "max"}},
+		{"正常系: APIの従量課金", "Claude Code-0123abcd", "sk-ant-key", Account{LoggedIn: true, Email: "me@example.com"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := t.TempDir()
+			c := newTestClient(t, fmt.Sprintf(`
+"$BROWSER" "https://claude.com/x?redirect_uri=http%%3A%%2F%%2Flocalhost%%3A1234%%2Fcallback"
+until [ -f %q ]; do sleep 0.05; done
+echo '%s' > "$CLAUDE_CONFIG_DIR/.claude.json"
+security add-generic-password -a me -s '%s' -w '%s'`, filepath.Join(out, "authorized"), claudeAccount, tt.service, tt.value))
+			_, err := c.Login(t.Context(), LoginClaude)
+			require.NoError(t, err)
+			writeFiles(t, out, map[string]string{"authorized": ""})
+			require.EventuallyWithT(t, func(collect *assert.CollectT) {
+				assert.Equal(collect, tt.want, c.Account())
+			}, 10*time.Second, 50*time.Millisecond)
+		})
+	}
+	after, err := exec.Command("/usr/bin/security", "list-keychains").Output()
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "普段のKeychainの設定を変えないこと")
+}
+
+func TestLogin_NotSaved(t *testing.T) {
+	c := newTestClient(t, "echo 'https://claude.ai/x '; read -r code")
+	c.remoteLogin = true
+	_, err := c.Login(t.Context(), LoginClaude)
+	require.NoError(t, err)
+	err = c.SubmitLoginCode(t.Context(), "a#b")
+	require.ErrorContains(t, err, "did not save")
+	assert.NotErrorIs(t, err, ErrLoginRejected)
+}
+
+func TestLogout_UnreadableLogin(t *testing.T) {
+	c := newTestClient(t, "exit 1")
+	writeFiles(t, c.configDir, map[string]string{credentialsFile: `{"claudeAiOauth":{"acc`})
+	assert.True(t, c.Account().LoggedIn)
 	require.NoError(t, c.Logout(t.Context()))
 	assert.Equal(t, Account{}, c.Account())
 }
@@ -475,22 +542,23 @@ sleep 60`)
 	}
 }
 
-func TestCallbackPort(t *testing.T) {
+func TestCheckLoginPage(t *testing.T) {
 	const redirect = "redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback"
 	tests := []struct {
-		name, page, want string
+		name, page    string
+		local, remote bool
 	}{
-		{"正常系: claude.com", "https://claude.com/cai/oauth/authorize?" + redirect, "1234"},
-		{"正常系: Console", "https://platform.claude.com/oauth/authorize?" + redirect, "1234"},
-		{"異常系: 別のサイト", "https://claude.com.evil.example/?" + redirect, ""},
-		{"異常系: https以外", "javascript://claude.com/?" + redirect, ""},
-		{"異常系: 戻り先がこのパソコンではない", "https://claude.com/?redirect_uri=http%3A%2F%2Fevil.example%3A80%2F", ""},
+		{"正常系: claude.com", "https://claude.com/cai/oauth/authorize?" + redirect, true, true},
+		{"正常系: Console", "https://platform.claude.com/oauth/authorize?" + redirect, true, true},
+		{"正常系: コードを表示するページは、別のパソコンからだけ使う", "https://claude.ai/oauth/authorize?z-abc", false, true},
+		{"異常系: 戻り先がこのパソコンではない", "https://claude.com/?redirect_uri=http%3A%2F%2Fevil.example%3A80%2F", false, true},
+		{"異常系: 別のサイト", "https://claude.com.evil.example/?" + redirect, false, false},
+		{"異常系: https以外", "javascript://claude.com/?" + redirect, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			port, err := callbackPort(tt.page)
-			assert.Equal(t, tt.want, port)
-			assert.Equal(t, tt.want == "", err != nil)
+			assert.Equal(t, tt.local, checkLoginPage(tt.page, false) == nil)
+			assert.Equal(t, tt.remote, checkLoginPage(tt.page, true) == nil)
 		})
 	}
 }

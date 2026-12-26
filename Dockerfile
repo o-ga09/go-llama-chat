@@ -42,14 +42,16 @@ RUN --mount=type=cache,target=/download,uid=1000,gid=1000 \
     XDG_CACHE_HOME=/download server -prepare-claude \
     && cd /download/go-llama-chat \
     && version=$(sed 's/.*"claudeVersion":"\([^"]*\)".*/\1/' environment.json) \
-    && find claude-code -mindepth 1 -maxdepth 1 ! -name "$version" -exec rm -r {} + \
-    && cp -R environment.json linux.img tools claude-code /opt/cache/go-llama-chat/
+    && find claude-code claude-native -mindepth 1 -maxdepth 1 ! -name "$version" -exec rm -r {} + \
+    && cp -R environment.json linux.img tools claude-code claude-native /opt/cache/go-llama-chat/
 
 FROM base
 # 中身が前と同じならレイヤーも同じになり、送り直さずに済む。大きく、変わりにくいものから並べる。
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/linux.img /opt/cache/go-llama-chat/
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/tools /opt/cache/go-llama-chat/tools
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/claude-code /opt/cache/go-llama-chat/claude-code
+# 作業環境を起動せずに、ログインとログアウトをするためのもの
+COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/claude-native /opt/cache/go-llama-chat/claude-native
 COPY --from=claude --chown=app:app /opt/cache/go-llama-chat/environment.json /opt/cache/go-llama-chat/
 COPY --from=build /out/server /usr/local/bin/server
 # コンテナの中のlocalhostには、ブラウザが戻ってこられない。ログインでは、コードを貼り付けてもらう。

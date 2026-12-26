@@ -33,6 +33,9 @@ type Config struct {
 	CacheDir string
 	// HostClaude は、すでに入っていてVMの中でも動くClaude Code。空なら、専用のものをダウンロードする。
 	HostClaude string
+	// NativeClaude は、すでに入っていて、このパソコンで動くClaude Code。作業環境を起動せずにログインと
+	// ログアウトをするために使う。空なら、専用のものをダウンロードする。
+	NativeClaude string
 	// UserDir は、利用者が普段使っているClaude Codeの設定の置き場所（~/.claude）。
 	// 確認の仕方の初期値に使い、スキルなどを作業環境に写す。
 	UserDir string
@@ -66,14 +69,15 @@ func DefaultConfig(vault string) (Config, error) {
 		return Config{}, fmt.Errorf("find home directory: %w", err)
 	}
 	return Config{
-		Vault:       vault,
-		ConfigDir:   filepath.Join(config, "go-llama-chat", "claude"),
-		DataDir:     filepath.Join(config, "go-llama-chat"),
-		CacheDir:    filepath.Join(cache, "go-llama-chat"),
-		HostClaude:  findHostClaude(),
-		UserDir:     filepath.Join(home, ".claude"),
-		UserMCP:     filepath.Join(home, ".claude.json"),
-		GitHubToken: hostGitHubToken,
+		Vault:        vault,
+		ConfigDir:    filepath.Join(config, "go-llama-chat", "claude"),
+		DataDir:      filepath.Join(config, "go-llama-chat"),
+		CacheDir:     filepath.Join(cache, "go-llama-chat"),
+		HostClaude:   findHostClaude(),
+		NativeClaude: findNativeClaude(),
+		UserDir:      filepath.Join(home, ".claude"),
+		UserMCP:      filepath.Join(home, ".claude.json"),
+		GitHubToken:  hostGitHubToken,
 	}, nil
 }
 
@@ -132,7 +136,7 @@ func New(cfg Config) (*Client, error) {
 		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
 		Log:        newLog(cfg.Vault),
 		Workspaces: workspaces,
-		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, tools),
+		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, cfg.NativeClaude, tools),
 		configDir:  cfg.ConfigDir,
 		userDir:    cfg.UserDir,
 		dial:       publicDialer.DialContext,
@@ -158,7 +162,7 @@ func New(cfg Config) (*Client, error) {
 // PrepareEnvironment は、作業に必要なものをダウンロードし終えるまで待つ。
 // コンテナイメージに含めておけば、起動した後のダウンロードが要らなくなる。
 func PrepareEnvironment(ctx context.Context, cfg Config) error {
-	e := newEnvironment(cfg.CacheDir, cfg.HostClaude, tools)
+	e := newEnvironment(cfg.CacheDir, cfg.HostClaude, cfg.NativeClaude, tools)
 	err := e.download(ctx)
 	if err == nil {
 		err = e.load()

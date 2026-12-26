@@ -117,12 +117,11 @@ deploy() {
   if gc secrets describe "$SECRET" > /dev/null 2>&1; then secrets=--set-secrets=GH_TOKEN=$SECRET:latest; fi
   say "サービスを更新する（非公開）"
   # 会話の排他制御がプロセスの中にあるため、2台以上では動かさない。
-  # Claudeへのログインでも作業環境を起動し、4GiBのメモリをまとめて確保する。8GiBには2 CPU以上が要る。
   retry gc run deploy "$NAME" --region "$REGION" --image "$IMAGE" \
     --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
     --add-volume-mount volume=store,mount-path=/store \
     --update-env-vars GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude \
-    --cpu 2 --memory 8Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
+    --cpu 1 --memory 1Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
     --service-account "$ACCOUNT" --no-allow-unauthenticated "$secrets"
 
   url=$(gc run services describe "$NAME" --region "$REGION" --format 'value(status.url)')

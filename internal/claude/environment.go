@@ -2,6 +2,7 @@ package claude
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha512"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -71,8 +73,10 @@ type manifest struct {
 type environment struct {
 	dir        string
 	hostClaude string
-	registry   string
-	tools      []tool
+	// nativeClaude は、すでに入っている、このパソコンで動くClaude Code。空ならダウンロードする。
+	nativeClaude string
+	registry     string
+	tools        []tool
 	// convert はイメージを取得し、go-linuxが直接読める1つのファイルにして書き出す。
 	convert func(ctx context.Context, w io.Writer) error
 
@@ -84,14 +88,15 @@ type environment struct {
 	current    EnvironmentStatus
 	image      linux.Image
 	claudePath string
+	nativePath string
 	closers    []io.Closer // 更新前のイメージは作業中のVMが使っているため、最後にまとめて閉じる
 }
 
-func newEnvironment(dir, hostClaude string, tools []tool) *environment {
+func newEnvironment(dir, hostClaude, nativeClaude string, tools []tool) *environment {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &environment{
-		dir: dir, hostClaude: hostClaude, registry: defaultRegistry, tools: tools, ctx: ctx, cancel: cancel,
-		current: EnvironmentStatus{State: EnvironmentEmpty},
+		dir: dir, hostClaude: hostClaude, nativeClaude: cmp.Or(nativeClaude, hostClaude), registry: defaultRegistry, tools: tools,
+		ctx: ctx, cancel: cancel, current: EnvironmentStatus{State: EnvironmentEmpty},
 	}
 	e.convert = e.pullImage
 	if err := e.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -131,6 +136,16 @@ func (e *environment) files() (linux.Image, string, error) {
 	return e.image, e.claudePath, nil
 }
 
+// native は、作業環境の外で動くClaude Codeを返す。ログインとログアウトにだけ使う。
+func (e *environment) native() (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.nativePath == "" {
+		return "", ErrNotReady
+	}
+	return e.nativePath, nil
+}
+
 // load は前回までに準備した環境を開く。
 func (e *environment) load() error {
 	data, err := os.ReadFile(filepath.Join(e.dir, manifestName))
@@ -155,6 +170,13 @@ func (e *environment) load() error {
 			return err
 		}
 	}
+	nativePath := e.nativeClaude
+	if nativePath == "" {
+		nativePath = e.nativePathOf(m.ClaudeVersion)
+		if err := os.Chmod(nativePath, 0o700); err != nil {
+			return err
+		}
+	}
 	f, err := os.Open(filepath.Join(e.dir, imageName))
 	if err != nil {
 		return err
@@ -166,7 +188,7 @@ func (e *environment) load() error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.image, e.claudePath = image, claudePath
+	e.image, e.claudePath, e.nativePath = image, claudePath, nativePath
 	e.closers = append(e.closers, image, f)
 	e.current = EnvironmentStatus{State: EnvironmentReady, Version: m.ClaudeVersion}
 	return nil
@@ -174,6 +196,20 @@ func (e *environment) load() error {
 
 func (e *environment) claudePathOf(version string) string {
 	return filepath.Join(e.dir, "claude-code", version, "claude")
+}
+
+// nativePathOf は、ダウンロードした、このパソコンで動くClaude Codeのパス。
+func (e *environment) nativePathOf(version string) string {
+	if nativePackage() == claudePackage {
+		return e.claudePathOf(version)
+	}
+	return filepath.Join(e.dir, "claude-native", version, "claude")
+}
+
+// nativePackage は、このパソコンのOSとCPUに合うClaude Codeのパッケージ。
+func nativePackage() string {
+	platform := strings.NewReplacer("windows", "win32", "amd64", "x64").Replace(runtime.GOOS + "-" + runtime.GOARCH)
+	return "@anthropic-ai/claude-code-" + platform
 }
 
 // prepare は最新のClaude CodeとLinuxのダウンロードを裏で始める。進行中なら何もしない。
@@ -280,9 +316,22 @@ func (e *environment) pullImage(ctx context.Context, w io.Writer) (err error) {
 	return errors.Join(err, image.Close())
 }
 
-// downloadClaude は最新のClaude Codeを取得し、版を返す。すでにあればダウンロードしない。
+// downloadClaude は最新のClaude Codeを取得し、版を返す。作業環境の外で動くものがなければ、同じ版をそろえる。
 func (e *environment) downloadClaude(ctx context.Context) (string, error) {
-	res, err := get(ctx, e.registry+"/"+claudePackage+"/latest")
+	version, err := e.downloadPackage(ctx, claudePackage, "latest", "package/claude", e.claudePathOf)
+	if err != nil || e.nativeClaude != "" || nativePackage() == claudePackage {
+		return version, err
+	}
+	binary := "package/claude"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	return e.downloadPackage(ctx, nativePackage(), version, binary, e.nativePathOf)
+}
+
+// downloadPackage は、パッケージから実行ファイルを取り出し、版を返す。すでにあればダウンロードしない。
+func (e *environment) downloadPackage(ctx context.Context, name, version, binary string, pathOf func(version string) string) (string, error) {
+	res, err := get(ctx, e.registry+"/"+name+"/"+version)
 	if err != nil {
 		return "", err
 	}
@@ -300,18 +349,18 @@ func (e *environment) downloadClaude(ctx context.Context) (string, error) {
 	if !versionPattern.MatchString(latest.Version) {
 		return "", fmt.Errorf("unexpected version %q", latest.Version)
 	}
-	target := e.claudePathOf(latest.Version)
+	target := pathOf(latest.Version)
 	if _, err := os.Stat(target); err == nil {
 		return latest.Version, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", err
 	}
-	return latest.Version, e.fetchBinary(ctx, latest.Dist.Tarball, latest.Dist.Integrity, target)
+	return latest.Version, e.fetchBinary(ctx, latest.Dist.Tarball, latest.Dist.Integrity, binary, target)
 }
 
 // fetchBinary は配布物から実行ファイルを取り出す。ハッシュが合うまで target には置かない。
-func (e *environment) fetchBinary(ctx context.Context, tarball, integrity, target string) error {
+func (e *environment) fetchBinary(ctx context.Context, tarball, integrity, name, target string) error {
 	want, ok := strings.CutPrefix(integrity, "sha512-")
 	if !ok {
 		return fmt.Errorf("unsupported integrity %q", integrity)
@@ -325,7 +374,7 @@ func (e *environment) fetchBinary(ctx context.Context, tarball, integrity, targe
 	digest := sha512.New()
 	report := e.progress()
 	body := io.TeeReader(&progressReader{r: res.Body, report: func(loaded int64) { report(loaded, max(res.ContentLength, 0)) }}, digest)
-	binary, err := findInTar(body, "package/claude")
+	binary, err := findInTar(body, name)
 	if err != nil {
 		return err
 	}

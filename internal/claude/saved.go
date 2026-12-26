@@ -48,13 +48,41 @@ type savedLogin struct {
 	Account     map[string]json.RawMessage `json:"account,omitempty"`
 }
 
-// readLogin は、Claude Codeが保存したログイン情報を1つにまとめる。なければnilを返す。
-func readLogin(configDir string) ([]byte, error) {
+// encode は、保存する形にする。ログイン情報がなければnilを返す。
+func (l savedLogin) encode() ([]byte, error) {
+	if l.Credentials == nil && l.Account == nil {
+		return nil, nil
+	}
+	return json.Marshal(l)
+}
+
+// readConfig は、設定の置き場所にあるJSONを読む。
+//
+// 作業環境のプログラムは、ここにホストのファイルを指すリンクを作れる。リンクの先を読んで書き戻すと、
+// 隔離の外のファイルを見せてしまうため、この場所の外には出ない。
+func readConfig(configDir, name string, v any) error {
+	root, err := os.OpenRoot(configDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("decode %s: %w", name, err)
+	}
+	return nil
+}
+
+// collectLogin は、Claude Codeが保存したログイン情報を集める。
+func collectLogin(configDir string) (savedLogin, error) {
 	var login savedLogin
 	var config map[string]json.RawMessage
 	for name, v := range map[string]any{credentialsFile: &login.Credentials, accountFile: &config} {
-		if err := readJSON(filepath.Join(configDir, name), v); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		if err := readConfig(configDir, name, v); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return savedLogin{}, err
 		}
 	}
 	for _, key := range accountKeys {
@@ -65,13 +93,18 @@ func readLogin(configDir string) ([]byte, error) {
 			login.Account[key] = value
 		}
 	}
-	if login.Credentials == nil && login.Account == nil {
-		return nil, nil
-	}
-	return json.Marshal(login)
+	return login, nil
 }
 
-// writeLogin は、readLogin でまとめたものを元の形に戻す。
+func readLogin(configDir string) ([]byte, error) {
+	login, err := collectLogin(configDir)
+	if err != nil {
+		return nil, err
+	}
+	return login.encode()
+}
+
+// writeLogin は、savedLogin.encode の結果を元の形に戻す。nilなら、ログイン情報を消す。
 func writeLogin(configDir string, data []byte) error {
 	var login savedLogin
 	if data != nil {
@@ -79,9 +112,9 @@ func writeLogin(configDir string, data []byte) error {
 			return fmt.Errorf("decode saved login: %w", err)
 		}
 	}
-	config := map[string]json.RawMessage{}
-	if err := readJSON(filepath.Join(configDir, accountFile), &config); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	var config map[string]json.RawMessage
+	if err := readConfig(configDir, accountFile, &config); err != nil || config == nil {
+		config = map[string]json.RawMessage{} // まだないか、読めないなら作り直す
 	}
 	for _, key := range accountKeys {
 		delete(config, key)

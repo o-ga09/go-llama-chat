@@ -292,24 +292,26 @@ func convertTinyImage(t *testing.T) func(context.Context, io.Writer) error {
 func TestEnvironment_Prepare(t *testing.T) {
 	var packed bytes.Buffer
 	gz := gzip.NewWriter(&packed)
-	_, err := gz.Write(tarOf(t, [2]string{"package/README.md", "x"}, [2]string{"package/claude", "binary"}, [2]string{"package/z", "after"}))
+	_, err := gz.Write(tarOf(t, [2]string{"package/README.md", "x"}, [2]string{"package/claude", "binary"}, [2]string{"package/claude.exe", "binary"}, [2]string{"package/z", "after"}))
 	require.NoError(t, errors.Join(err, gz.Close()))
 	sum := sha512.Sum512(packed.Bytes())
 	version, integrity := "2.0.0", "sha512-"+base64.StdEncoding.EncodeToString(sum[:])
+	var requested []string
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/claude.tgz" {
 			_, _ = w.Write(packed.Bytes())
 			return
 		}
-		assert.Equal(t, "/"+claudePackage+"/latest", r.URL.Path)
+		requested = append(requested, r.URL.Path)
 		_, _ = fmt.Fprintf(w, `{"version":%q,"dist":{"tarball":"%s/claude.tgz","integrity":%q}}`, version, srv.URL, integrity)
 	}))
 	t.Cleanup(srv.Close)
 
 	dir := t.TempDir()
+	installed := ""
 	open := func() *environment {
-		e := newEnvironment(dir, "", nil)
+		e := newEnvironment(dir, "", installed, nil)
 		e.registry, e.convert = srv.URL, convertTinyImage(t)
 		t.Cleanup(func() { assert.NoError(t, e.close()) })
 		return e
@@ -344,12 +346,27 @@ func TestEnvironment_Prepare(t *testing.T) {
 		return info.Mode().Perm()
 	}
 	assert.Equal(t, os.FileMode(0o700), mode(), "VMの中で実行できること")
+	native, err := e.native()
+	require.NoError(t, err)
+	assert.Equal(t, "binary", readFile(t, native))
+	if nativePackage() != claudePackage {
+		assert.NotEqual(t, claudePath, native)
+		assert.Equal(t, []string{"/" + claudePackage + "/latest", "/" + nativePackage() + "/2.0.0"}, requested[len(requested)-2:], "同じ版をそろえること")
+	}
 
 	// 実行権限を付けていなかった版でダウンロードした環境も、取り直さずに使えるようにする。
 	require.NoError(t, os.Chmod(claudePath, 0o600))
 
 	assert.Equal(t, EnvironmentReady, open().status().State, "次の起動では、ダウンロードせずに使えること")
 	assert.Equal(t, os.FileMode(0o700), mode())
+
+	requested, installed = nil, "/opt/bin/claude"
+	withInstalled := open()
+	assert.Equal(t, EnvironmentReady, prepare(withInstalled).State)
+	assert.Equal(t, []string{"/" + claudePackage + "/latest"}, requested, "このパソコンに入っていれば、作業環境のものだけを取得すること")
+	native, err = withInstalled.native()
+	require.NoError(t, err)
+	assert.Equal(t, installed, native)
 
 	version = "bad/../version"
 	assert.Equal(t, EnvironmentStatus{State: EnvironmentReady, Version: "2.0.0", Failed: true}, prepare(e), "更新に失敗しても、前の環境を使えること")
