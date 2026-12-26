@@ -12,6 +12,8 @@ type ChatActions = {
   /** すでにClaudeに任せていて、リポジトリを変えられない。 */
   repositoryFixed: boolean;
   setRepository: (repository: CodeRepository | undefined) => void;
+  /** 停止を頼み、Claudeの作業が止まるのを待っている。 */
+  stopping: boolean;
   answerDelegation: (messageId: string, answer: DelegationAnswer) => void;
   openSettings: (tab: SettingsTabName, returnFocusTo?: HTMLElement | null) => void;
 };

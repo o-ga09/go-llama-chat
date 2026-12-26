@@ -389,9 +389,9 @@ func TestDelegation_AsksForAccess(t *testing.T) {
 			assert.Equal(t, []string{"pypi.org", "files.pythonhosted.org"}, access.Hosts)
 			body = `{"allow":true,"remember":true}`
 		}
-		status, _, _ := do(t, "POST", f.url+"/api/access/"+access.ID, body)
+		status, _, _ := do(t, "POST", f.url+"/api/sessions/"+s.ID+"/access/"+access.ID, body)
 		assert.Equal(t, 204, status)
-		status, _, _ = do(t, "POST", f.url+"/api/access/"+access.ID, body)
+		status, _, _ = do(t, "POST", f.url+"/api/sessions/"+s.ID+"/access/"+access.ID, body)
 		assert.Equal(t, 404, status, "返事は一度だけ受け付けること")
 	}
 	done := readUntil(t, stream, func(m session.Message) bool { return m.Delegation.Status == session.DelegationDone })
@@ -415,6 +415,55 @@ func TestDelegation_AsksForAccess(t *testing.T) {
 	assert.Equal(t, session.DelegationDone, log[0].Status)
 }
 
+// leave は、作業を頼み、始まったところで画面を閉じる。
+func (f fixture) leave(t *testing.T, sessionID string, started <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", f.url+"/api/chat", strings.NewReader(chatTo("claude", sessionID, "やって")))
+	require.NoError(t, err)
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	<-started
+}
+
+func TestDelegation_ContinuesAfterLeaving(t *testing.T) {
+	f := newFixture(t, &fakeGenerator{})
+	started, proceed := make(chan struct{}, 1), make(chan struct{})
+	f.delegate.run = func(ctx context.Context, _ claude.Task, emit func(claude.Event)) (claude.Result, error) {
+		emit(claude.Event{Step: &session.DelegationStep{ID: "t1", Label: "書く", Status: session.StepRunning}})
+		started <- struct{}{}
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return claude.Result{}, ctx.Err()
+		}
+		emit(claude.Event{Text: "でき"})
+		emit(claude.Event{Text: "ました"})
+		return claude.Result{Reply: "できました"}, nil
+	}
+	s := f.createSession(t)
+	f.leave(t, s.ID, started)
+
+	_, _, body := do(t, "GET", f.url+"/api/sessions/"+s.ID, "")
+	var reopened session.Session
+	require.NoError(t, json.Unmarshal([]byte(body), &reopened))
+	working := reopened.Messages[1]
+	assert.Equal(t, session.DelegationRunning, working.Delegation.Status, "閉じても続いていること")
+	assert.Len(t, working.Delegation.Steps, 1, "保存する前の経過も見えること")
+
+	status, _, _ := do(t, "GET", f.url+"/api/sessions/"+s.ID+"/messages/unknown/stream", "")
+	assert.Equal(t, 404, status)
+	close(proceed)
+	status, _, body = do(t, "GET", f.url+"/api/sessions/"+s.ID+"/messages/"+working.ID+"/stream", "")
+	require.Equal(t, 200, status)
+	assert.Equal(t, "できました", lastMessage(t, body).Content)
+	assert.Equal(t, session.DelegationDone, f.saved(t, s.ID).Messages[1].Delegation.Status)
+	_, _, body = do(t, "GET", f.url+"/api/sessions/"+s.ID+"/messages/"+working.ID+"/stream", "")
+	assert.Equal(t, "できました", lastMessage(t, body).Content, "終わった後でも、結果を受け取れること")
+}
+
 func TestDelegation_StopFailAndResume(t *testing.T) {
 	f := newFixture(t, &fakeGenerator{})
 	started := make(chan struct{}, 1)
@@ -426,14 +475,11 @@ func TestDelegation_StopFailAndResume(t *testing.T) {
 		return claude.Result{Files: []session.DelegationFile{{Path: "a.txt", Size: 1}}}, ctx.Err()
 	}
 	s := f.createSession(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	req, err := http.NewRequestWithContext(ctx, "POST", f.url+"/api/chat", strings.NewReader(chatTo("claude", s.ID, "やって")))
-	require.NoError(t, err)
-	res, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = res.Body.Close() }()
-	<-started
-	cancel()
+	f.leave(t, s.ID, started)
+	for range 2 { // 止まるまでに何度押してもよい
+		status, _, _ := do(t, "POST", f.url+"/api/sessions/"+s.ID+"/stop", "")
+		assert.Equal(t, 202, status)
+	}
 	require.Eventually(t, func() bool {
 		m := f.saved(t, s.ID).Messages
 		return len(m) == 2 && m[1].Delegation.Status == session.DelegationStopped

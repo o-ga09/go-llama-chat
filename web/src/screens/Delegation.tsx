@@ -1,13 +1,14 @@
 import { Check, Pause, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { isReady, workspaceFileUrl } from "../api/claude";
-import type {
-  AccessRequest,
-  Attachment,
-  Delegation,
-  DelegationFile,
-  DelegationRepository,
-  DelegationStep,
+import {
+  type AccessRequest,
+  type Attachment,
+  type Delegation,
+  type DelegationFile,
+  type DelegationRepository,
+  type DelegationStep,
+  isWorking,
 } from "../api/sessions";
 import {
   AccessHosts,
@@ -182,7 +183,8 @@ const headings: Record<Delegation["status"], string> = {
 /** 作業の経過。終わったら、手順は折りたたむ。 */
 export function DelegationProgress({ delegation }: { delegation: Delegation }) {
   const { status, steps = [], access, startedAt, durationMs = 0 } = delegation;
-  const active = status === "running" || status === "waiting";
+  const { stopping } = useChatActions();
+  const active = isWorking(delegation);
   const elapsed = useElapsed(startedAt, active);
   const [opened, setOpened] = useState(false);
   const showSteps = opened || status !== "done";
@@ -198,7 +200,9 @@ export function DelegationProgress({ delegation }: { delegation: Delegation }) {
   return (
     <Card aria-label="作業の経過">
       <CardHeader>
-        <CardHeading aria-live="polite">{headings[status]}</CardHeading>
+        <CardHeading aria-live="polite">
+          {active && stopping ? "停止しています" : headings[status]}
+        </CardHeading>
         <Elapsed>{formatDuration(active ? elapsed : durationMs)}</Elapsed>
         <TextButton aria-expanded={opened} onClick={() => setOpened(!opened)}>
           {toggleLabel}
@@ -257,6 +261,7 @@ const accessTitle = ({ kind, label }: AccessRequest) => {
 };
 
 function AccessQuestion({ access }: { access: AccessRequest }) {
+  const { sessionId = "" } = useChatActions();
   const [remember, setRemember] = useState(false);
   const { mutate: answer, isPending, error } = useAnswerAccess();
   return (
@@ -279,13 +284,13 @@ function AccessQuestion({ access }: { access: AccessRequest }) {
       <Actions>
         <PrimaryButton
           disabled={isPending}
-          onClick={() => answer({ id: access.id, allow: true, remember })}
+          onClick={() => answer({ sessionId, id: access.id, allow: true, remember })}
         >
           許可する
         </PrimaryButton>
         <SecondaryButton
           disabled={isPending}
-          onClick={() => answer({ id: access.id, allow: false, remember: false })}
+          onClick={() => answer({ sessionId, id: access.id, allow: false, remember: false })}
         >
           許可せずに続ける
         </SecondaryButton>
@@ -327,6 +332,7 @@ export function DelegationFiles({
   const { mutate: save, isPending, error } = useSaveFiles();
   const storageName = useStorage().data?.name ?? "Vault";
   const unsaved = files.filter((f) => !f.savedPath && !f.expired).map((f) => f.path);
+  const disappears = files.some((f) => unsaved.includes(f.path) && !f.storedPath);
   const savePaths = (paths: string[]) => save({ sessionId, messageId, paths });
   return (
     <Card aria-label="作ったファイル">
@@ -371,9 +377,7 @@ export function DelegationFiles({
         </FileRow>
       ))}
       {error && <Alert role="alert">{error.message}</Alert>}
-      {unsaved.length > 0 && (
-        <FilesFooter>保存しないファイルは、アプリを終了すると消えます。</FilesFooter>
-      )}
+      {disappears && <FilesFooter>保存しないファイルは、アプリを終了すると消えます。</FilesFooter>}
     </Card>
   );
 }

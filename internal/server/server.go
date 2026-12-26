@@ -2,16 +2,14 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"iter"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/chat"
 	"github.com/o-ga09/go-llama-chat/internal/claude"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/session"
@@ -19,19 +17,9 @@ import (
 
 const maxRequestBytes = 1 << 20
 
-// Generator は会話の続きを生成するLLM。
-type Generator interface {
-	// ModelName は画面に表示するモデル名を返す。
-	ModelName() string
-	// Generate は会話全体を受け取り、応答をトークン単位で順に返す。
-	// エラーを返した時点で生成は終わる。ctxがキャンセルされたら速やかに終了すること。
-	Generate(ctx context.Context, messages []session.Message) iter.Seq2[string, error]
-	// AskYesNo は、会話とは別に「はい」か「いいえ」で答えさせる。Claudeに任せるかの判断に使う。
-	AskYesNo(ctx context.Context, question string) (bool, error)
-}
-
 // Config はサーバーが使う依存と設定。
 type Config struct {
+	Chat        *chat.Chat
 	Sessions    session.Repository
 	Attachments session.AttachmentStore
 	Profiles    profile.Repository
@@ -39,8 +27,6 @@ type Config struct {
 	StorageName string
 	// Notes は、求められたときに会話のノートを書き出す。いつも書き出す保存先ならnil。
 	Notes session.NoteExporter
-	// Generator は手元のモデル。nilなら、すべての発言にClaudeが答える。
-	Generator Generator
 	// 以下は、Claudeへの委任に使う。
 	Delegate       Delegate
 	ClaudeSettings *claude.SettingsStore
@@ -54,8 +40,6 @@ type Config struct {
 
 type server struct {
 	Config
-	access accessRequests
-	live   sync.Map // Claudeが作業している発言のID
 }
 
 // New はWeb UIとAPIのハンドラを組み立てる。
@@ -73,12 +57,14 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/sessions/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/sessions/{id}/attachments/{attachmentID}", s.getAttachment)
 	mux.HandleFunc("GET /api/sessions/{id}/files/{path...}", s.getWorkspaceFile)
+	mux.HandleFunc("POST /api/sessions/{id}/stop", s.stopDelegation)
+	mux.HandleFunc("POST /api/sessions/{id}/access/{accessID}", s.answerAccess)
+	mux.HandleFunc("GET /api/sessions/{id}/messages/{messageID}/stream", s.followDelegation)
 	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/delegation", s.answerDelegation)
 	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/files", s.saveWorkspaceFiles)
 	mux.HandleFunc("POST /api/sessions/{id}/messages/{messageID}/repository", s.importRepository)
-	mux.HandleFunc("POST /api/chat", s.chat)
+	mux.HandleFunc("POST /api/chat", s.sendMessage)
 	mux.HandleFunc("GET /api/delegations", s.listDelegations)
-	mux.HandleFunc("POST /api/access/{id}", s.answerAccess)
 	mux.HandleFunc("GET /api/repositories", s.listRepositories)
 	mux.HandleFunc("GET /api/claude", s.getClaude)
 	mux.HandleFunc("POST /api/claude/warm", s.warmClaude)
@@ -104,8 +90,8 @@ func New(cfg Config) http.Handler {
 // getModel は手元のモデルの名前を返す。モデルがなければ空にする。
 func (s *server) getModel(w http.ResponseWriter, _ *http.Request) {
 	name := ""
-	if s.Generator != nil {
-		name = s.Generator.ModelName()
+	if s.Chat.Generator != nil {
+		name = s.Chat.Generator.ModelName()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": name})
 }
@@ -151,12 +137,11 @@ func (s *server) createSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
-	found, err := s.Sessions.Get(r.Context(), r.PathValue("id"))
+	found, err := s.Chat.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeRepositoryError(w, err)
 		return
 	}
-	s.refresh(found)
 	writeJSON(w, http.StatusOK, found)
 }
 

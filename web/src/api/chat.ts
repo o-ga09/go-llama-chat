@@ -82,6 +82,21 @@ export async function streamDelegation({
   return readReply(response.body!);
 }
 
+/** 進んでいる作業の続きを受け取る。もう終わっていれば、結果だけが届く。 */
+export async function streamProgress(
+  sessionId: string,
+  messageId: string,
+  signal: AbortSignal,
+): Promise<ReplyStream> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/stream`;
+  const response = await request(path, { signal });
+  return readReply(response.body!);
+}
+
+/** Claudeの作業を止める。接続を切っただけでは止まらない。 */
+export const stopDelegation = (sessionId: string) =>
+  request(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, { method: "POST" });
+
 async function* readReply(body: ReadableStream<Uint8Array>): ReplyStream {
   for await (const data of readServerSentEvents(body)) {
     if (data === "[DONE]") return;

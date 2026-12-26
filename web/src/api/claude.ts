@@ -82,10 +82,13 @@ export const logoutClaude = () => requestJson<Claude>("/api/claude/login", { met
 
 export const listDelegations = () => requestJson<DelegationLogEntry[]>("/api/delegations");
 
-export const answerAccess = (id: string, answer: { allow: boolean; remember: boolean }) =>
-  request(`/api/access/${encodeURIComponent(id)}`, jsonBody("POST", answer));
-
 const sessionUrl = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}`;
+
+export const answerAccess = (
+  sessionId: string,
+  id: string,
+  answer: { allow: boolean; remember: boolean },
+) => request(`${sessionUrl(sessionId)}/access/${encodeURIComponent(id)}`, jsonBody("POST", answer));
 
 /** まだ保存していない、作業場所のファイル。 */
 export const workspaceFileUrl = (sessionId: string, path: string) =>

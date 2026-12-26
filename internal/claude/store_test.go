@@ -141,13 +141,13 @@ func TestWorkspaces_Save(t *testing.T) {
 	_, _, err = w.prepare(sessionID, []Input{input("../report.md", "1"), input("report.md", "2"), input("report.md", "3")})
 	require.NoError(t, err)
 
-	saved, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report.md")
+	saved, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", session.DelegationFile{Path: "report.md"})
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report.md", saved)
-	again, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report 2.md")
+	again, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", session.DelegationFile{Path: "report 2.md"})
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report 2.md", again)
-	third, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report.md")
+	third, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", session.DelegationFile{Path: "report.md"})
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report 3.md", third, "保存済みのファイルを上書きしないこと")
 	content, err := os.ReadFile(filepath.Join(vault, saved))
@@ -178,7 +178,7 @@ func TestWorkspaces_DoesNotFollowLinksOutside(t *testing.T) {
 	for _, name := range []string{"link.txt", "dir/secret.txt", "../secret.txt", secret, "missing"} {
 		_, err := w.Open(sessionID, name)
 		require.ErrorIs(t, err, ErrFileNotFound, name)
-		_, err = w.Save(t.Context(), sessionID, "x", name)
+		_, err = w.Save(t.Context(), sessionID, "x", session.DelegationFile{Path: name})
 		require.ErrorIs(t, err, ErrFileNotFound, name)
 	}
 	_, err = w.Open("../"+sessionID, "x")

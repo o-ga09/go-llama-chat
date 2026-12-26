@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/o-ga09/go-llama-chat/internal/chat"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
@@ -66,7 +67,7 @@ type fixture struct {
 // newFixture はサーバーを起動する。genがnilなら、手元のモデルがない。
 func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	t.Helper()
-	var generator server.Generator
+	var generator chat.Generator
 	if gen != nil {
 		generator = gen
 	}
@@ -75,13 +76,27 @@ func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	require.NoError(t, err)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
 	delegate := newFakeDelegate(t, vault)
+	attachments := session.NewVaultAttachmentStore(vault)
 	srv := httptest.NewServer(server.New(server.Config{
-		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewStoreRepository(storage.NewDir(vault)),
-		StorageName: "Vault", Generator: generator, Static: static, GoogleClientID: "client-id",
+		Chat:     newChat(t, repo, attachments, generator, delegate),
+		Sessions: repo, Attachments: attachments, Profiles: profile.NewStoreRepository(storage.NewDir(vault)),
+		StorageName: "Vault", Static: static, GoogleClientID: "client-id",
 		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
 	}))
 	t.Cleanup(srv.Close)
 	return fixture{repo: repo, gen: gen, delegate: delegate, vault: vault, url: srv.URL}
+}
+
+func newChat(t *testing.T, repo session.Repository, attachments session.AttachmentStore, generator chat.Generator, delegate *fakeDelegate) *chat.Chat {
+	t.Helper()
+	c := chat.New(chat.Config{
+		Runner: chat.Runner{
+			Sessions: repo, Attachments: attachments, Delegate: delegate, Log: delegate.Log, Workspaces: delegate.Workspaces,
+		},
+		Generator: generator, Settings: delegate.Settings,
+	})
+	t.Cleanup(c.Close)
+	return c
 }
 
 // newBucketFixture は、会話と添付をCloud Storageに保存するサーバーを起動する。
@@ -90,9 +105,11 @@ func newBucketFixture(t *testing.T, gen *fakeGenerator) (fixture, *storage.Bucke
 	b := storagetest.NewBucket(t)
 	repo := session.NewBucketRepository(b)
 	delegate := newFakeDelegate(t, t.TempDir())
+	attachments := session.NewBucketAttachmentStore(b)
 	srv := httptest.NewServer(server.New(server.Config{
-		Sessions: repo, Attachments: session.NewBucketAttachmentStore(b), Profiles: profile.NewStoreRepository(b),
-		StorageName: "Cloud Storage", Notes: repo, Generator: gen, Static: fstest.MapFS{},
+		Chat:     newChat(t, repo, attachments, gen, delegate),
+		Sessions: repo, Attachments: attachments, Profiles: profile.NewStoreRepository(b),
+		StorageName: "Cloud Storage", Notes: repo, Static: fstest.MapFS{},
 		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
 	}))
 	t.Cleanup(srv.Close)

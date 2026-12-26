@@ -1,5 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw/http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Delegation } from "./api/sessions";
 import { App } from "./App";
@@ -187,6 +188,84 @@ describe("Claudeへの委任", () => {
     await userEvent.click(await button("続きから再開"));
     await waitFor(() => expect(api.answer).toEqual({ action: "resume" }));
     expect(await screen.findByRole("heading", { name: "作業中" })).toBeVisible();
+  });
+
+  it("停止を頼んでから止まるまで、待っていることを伝える", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    api.reply!.update({ delegation: { ...api.reply!.message.delegation!, ...working } });
+    await region("作業の経過");
+    server.use(
+      http.post("/api/sessions/:id/stop", () => new HttpResponse(null, { status: 202 }), {
+        once: true,
+      }),
+    );
+    await userEvent.click(await button("停止"));
+    expect(await screen.findByRole("heading", { name: "停止しています" })).toBeVisible();
+
+    api.reply!.stop();
+    expect(await screen.findByRole("heading", { name: "停止" })).toBeVisible();
+    expect(await button("続きから再開")).toBeVisible();
+  });
+
+  it("停止できなければ、作業中のまま理由を表示する", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    api.reply!.update({ delegation: { ...api.reply!.message.delegation!, ...working } });
+    await region("作業の経過");
+    server.use(
+      http.post("/api/sessions/:id/stop", () =>
+        HttpResponse.json({ error: "作業を止められませんでした" }, { status: 500 }),
+      ),
+    );
+    await userEvent.click(await button("停止"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("作業を止められませんでした");
+    expect(screen.getByRole("heading", { name: "作業中" })).toBeVisible();
+  });
+
+  it("画面を開き直すと、続いている作業の経過と結果を表示する", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    const { delegation } = api.reply!.message;
+    api.reply!.update({ delegation: { ...delegation!, ...working } });
+    await region("作業の経過");
+
+    cleanup();
+    render(<App />);
+    await userEvent.click(await button(/過去の会話/));
+
+    expect(await screen.findByRole("heading", { name: "作業中" })).toBeVisible();
+    expect(screen.getByText("集計する")).toBeVisible();
+    expect(await button("停止")).toBeVisible();
+    await waitFor(() => expect(api.follows).toBe(1));
+    api.reply!.update({ content: "できました", delegation: { ...delegation!, status: "done" } });
+    api.reply!.finish();
+    expect(await screen.findByText("できました")).toBeVisible();
+    expect(await button("送信")).toBeVisible();
+    expect(api.follows).toBe(1);
+  });
+
+  it("作業の途中で接続が切れたら、つなぎ直して続きを表示する", async () => {
+    const api = await renderApp();
+    await chooseClaude();
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    const { delegation } = api.reply!.message;
+    api.reply!.update({ delegation: { ...delegation!, ...working } });
+    await region("作業の経過");
+
+    api.reply!.disconnect();
+    await waitFor(() => expect(api.follows).toBe(1), { timeout: 4000 });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    api.reply!.update({ content: "できました", delegation: { ...delegation!, status: "done" } });
+    api.reply!.finish();
+    expect(await screen.findByText("できました")).toBeVisible();
   });
 
   it("作ったファイルを、選んでVaultに保存する", async () => {

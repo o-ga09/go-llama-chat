@@ -1,15 +1,15 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
-	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/chat"
+	"github.com/o-ga09/go-llama-chat/internal/claude"
 	"github.com/o-ga09/go-llama-chat/internal/session"
 )
 
@@ -34,13 +34,6 @@ type chatRequest struct {
 	} `json:"messages"`
 }
 
-// 応答する相手。
-const (
-	targetAuto   = "auto"
-	targetLocal  = "local"
-	targetClaude = "claude"
-)
-
 // prompt は末尾のユーザー発言の本文と添付を取り出す。どちらもなければfalseを返す。
 func (r chatRequest) prompt() (string, []session.Attachment, bool) {
 	if len(r.Messages) == 0 {
@@ -63,8 +56,8 @@ func (r chatRequest) prompt() (string, []session.Attachment, bool) {
 	return text.String(), attachments, last.Role == session.RoleUser && hasContent
 }
 
-// chat はユーザー発言を保存し、応答をAI SDKのUI Message Stream形式で逐次返す。
-func (s *server) chat(w http.ResponseWriter, r *http.Request) {
+// sendMessage はユーザー発言を保存し、応答をAI SDKのUI Message Stream形式で逐次返す。
+func (s *server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -79,103 +72,35 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 		writeAttachmentError(w, http.StatusBadRequest, err)
 		return
 	}
-	if s.Generator == nil {
-		req.Target = targetClaude
-	}
-	if req.Target != targetClaude {
-		req.Repository = nil
-	}
-	if req.Repository != nil {
-		req.Repository.Tree = "" // 画面からは指定させない
-	}
-	if req.Repository != nil && s.Delegate.ValidateRepository(*req.Repository) != nil {
-		writeError(w, http.StatusBadRequest, "repository is not available")
-		return
-	}
-	conversation, err := s.Sessions.Update(r.Context(), req.ID, func(s *session.Session) {
-		s.Append(session.RoleUser, prompt, time.Now(), attachments...)
-		// すでに任せた後は、作業環境を作り直すことになるので変えない。
-		if _, started := lastClaudeSession(s.Messages); s.Repository == nil && started == "" {
-			s.Repository = req.Repository
-		}
+	reply, err := s.Chat.Send(r.Context(), chat.Request{
+		SessionID: req.ID, Target: req.Target, Repository: req.Repository, Text: prompt, Attachments: attachments,
 	})
-	if err != nil {
-		writeRepositoryError(w, err)
-		return
-	}
-
-	history := conversation.Messages
-	reply := session.NewMessage(session.RoleAssistant, "", time.Now())
-	reply.Delegation = s.decide(r.Context(), req.Target, history[len(history)-1])
 	switch {
-	case reply.Delegation == nil:
-		s.replyLocally(w, r, req.ID, history, reply)
-	case reply.Delegation.Status == session.DelegationRunning:
-		s.replyWithClaude(w, r, conversation, history, reply, everything())
+	case errors.Is(err, claude.ErrRepository):
+		writeError(w, http.StatusBadRequest, "repository is not available")
+	case err != nil:
+		writeRepositoryError(w, err)
 	default:
-		stream := newUIMessageStream(w)
-		stream.start()
-		s.finishReply(r, stream, req.ID, reply, nil)
+		streamReply(w, r, reply)
 	}
 }
 
-// replyLocally は手元のモデルで応答する。
-func (s *server) replyLocally(w http.ResponseWriter, r *http.Request, sessionID string, history []session.Message, reply session.Message) {
+// streamReply は、応答の経過を最後まで流す。
+func streamReply(w http.ResponseWriter, r *http.Request, reply chat.Reply) {
 	stream := newUIMessageStream(w)
 	stream.start()
-	var genErr error
-	reply.Content, genErr = s.generate(r.Context(), answered(history), stream)
-	if genErr != nil && r.Context().Err() == nil {
-		slog.Error("generate reply", "session", sessionID, "error", genErr)
-	}
-	s.finishReply(r, stream, sessionID, reply, genErr)
-}
-
-// answered は、提案したまま答えていない発言を除く。空の発言は、モデルを混乱させる。
-func answered(history []session.Message) []session.Message {
-	return slices.DeleteFunc(slices.Clone(history), func(m session.Message) bool {
-		return m.Role == session.RoleAssistant && m.Content == ""
-	})
-}
-
-// finishReply は応答を保存し、ストリームを終える。
-func (s *server) finishReply(r *http.Request, stream *uiMessageStream, sessionID string, reply session.Message, genErr error) {
-	if reply.Delegation != nil {
-		stream.message(reply)
-	}
-	// 停止操作で接続が切れても、そこまでの応答は履歴に残す。
-	saveErr := s.saveMessage(context.WithoutCancel(r.Context()), sessionID, reply)
-	if saveErr != nil {
-		slog.Error("save reply", "session", sessionID, "error", saveErr)
-	}
+	err := reply(r.Context(), stream)
 	switch {
-	case genErr != nil:
-		stream.fail("応答の生成に失敗しました")
-	case saveErr != nil:
-		stream.fail("応答の保存に失敗しました")
-	default:
+	case err == nil:
 		stream.finish()
-	}
-}
-
-func (s *server) generate(ctx context.Context, messages []session.Message, stream *uiMessageStream) (string, error) {
-	var reply strings.Builder
-	for token, err := range s.Generator.Generate(ctx, messages) {
-		if err != nil {
-			return reply.String(), err
+	case errors.Is(err, chat.ErrGenerate), errors.Is(err, chat.ErrSave):
+		stream.fail(err.Error())
+	default:
+		if r.Context().Err() == nil {
+			slog.Error("stream reply", "error", err)
 		}
-		reply.WriteString(token)
-		stream.delta(token)
+		stream.fail("経過を取得できませんでした")
 	}
-	return reply.String(), nil
-}
-
-// saveMessage は応答を履歴に加える。同じIDの発言があれば置き換える。
-func (s *server) saveMessage(ctx context.Context, sessionID string, reply session.Message) error {
-	_, err := s.Sessions.Update(ctx, sessionID, func(conversation *session.Session) {
-		conversation.Put(reply, time.Now())
-	})
-	return err
 }
 
 // uiMessageStream はAI SDKのUI Message Stream Protocol（SSE）を書き出す。
@@ -210,12 +135,12 @@ func (s *uiMessageStream) start() {
 	s.part(streamPart{Type: "text-start", ID: textPartID})
 }
 
-func (s *uiMessageStream) delta(text string) {
+func (s *uiMessageStream) Delta(text string) {
 	s.part(streamPart{Type: "text-delta", ID: textPartID, Delta: text})
 }
 
-// message は発言全体の最新の状態を送る。画面は、それまでに受け取った内容と置き換える。
-func (s *uiMessageStream) message(m session.Message) {
+// Message は発言全体の最新の状態を送る。画面は、それまでに受け取った内容と置き換える。
+func (s *uiMessageStream) Message(m session.Message) {
 	s.part(streamPart{Type: "data-message", Data: m})
 }
 

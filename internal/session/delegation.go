@@ -66,6 +66,8 @@ type DelegationFile struct {
 	Size int64  `json:"size"`
 	// SavedPath はVaultに保存した先。保存していなければ空。
 	SavedPath string `json:"savedPath,omitempty"`
+	// StoredPath は、作業環境が別のマシンにあるとき、画面から見るために写しておいた場所。
+	StoredPath string `json:"storedPath,omitempty"`
 	// Expired は、保存しないまま作業場所がなくなったこと。応答のたびに求め、保存はしない。
 	Expired bool `json:"expired,omitempty"`
 }
@@ -97,6 +99,8 @@ type DelegationRepository struct {
 // AccessRequest は、接続や操作の許可の求め。
 type AccessRequest struct {
 	ID string `json:"id"`
+	// GroupID は、「次からは確認しない」で設定に覚えるもの。
+	GroupID string `json:"groupId,omitempty"`
 	// Kind は操作の種類。空なら接続。
 	Kind  string   `json:"kind,omitempty"`
 	Label string   `json:"label"`

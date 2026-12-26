@@ -36,7 +36,7 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 		return nil
 	}
 	if old := c.warm; old != nil {
-		if old.key == key && sameRepository(old.repo, repository) {
+		if old.key == key && SameRepository(old.repo, repository) {
 			return nil
 		}
 		go c.discardWarm(old) // 会話かリポジトリを選び直した
@@ -50,6 +50,9 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 			slog.Warn("warm up", "error", err)
 			return
 		}
+		if !c.CanResume(context.Background(), resume) {
+			resume = ""
+		}
 		tree := treeOf(sessionID, repository)
 		if tree == "" {
 			tree = session.NewDelegationID() // 会話が決まっていないので、仮の名前にする
@@ -59,11 +62,14 @@ func (c *Client) Warm(ctx context.Context, sessionID, resume string, repository 
 			slog.Warn("warm up", "error", err)
 			return
 		}
-		if err := l.ensureProcess(l.gate.ctx, l.args(status.Settings), l.dir(), resume); err != nil {
+		if err := c.transcripts.restore(context.Background(), resume, l.dir()); err != nil {
+			slog.Warn("warm up", "error", err)
+		}
+		if err := l.ensureProcess(l.gate.ctx, c.args(l, status.Settings), l.dir(), resume); err != nil {
 			slog.Warn("warm up", "error", err)
 		}
 		w.l = l
-		l.expire(func() { c.discardWarm(w) })
+		l.expire(c.idleTimeout, func() { c.discardWarm(w) })
 	}()
 	return nil
 }
@@ -74,7 +80,7 @@ func (c *Client) adopt(ctx context.Context, sessionID string, repository *sessio
 	fresh := !c.Workspaces.Exists(sessionID)
 	c.mu.Lock()
 	w := c.warm
-	if w == nil || !sameRepository(w.repo, repository) || w.key != sessionID && (w.key != spareKey || !fresh) {
+	if w == nil || !SameRepository(w.repo, repository) || w.key != sessionID && (w.key != spareKey || !fresh) {
 		c.mu.Unlock()
 		return nil
 	}
@@ -128,7 +134,8 @@ func (c *Client) discardWarm(w *warmup) {
 	}
 }
 
-func sameRepository(a, b *session.CodeRepository) bool {
+// SameRepository は、同じリポジトリを指しているかを返す。
+func SameRepository(a, b *session.CodeRepository) bool {
 	if a == nil || b == nil {
 		return a == b
 	}

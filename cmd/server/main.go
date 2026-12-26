@@ -16,7 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/chat"
 	"github.com/o-ga09/go-llama-chat/internal/claude"
+	"github.com/o-ga09/go-llama-chat/internal/cloudrun"
 	"github.com/o-ga09/go-llama-chat/internal/config"
 	"github.com/o-ga09/go-llama-chat/internal/llm"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
@@ -34,6 +36,8 @@ const (
 	repoStoreEnv      = "GO_LLAMA_CHAT_REPO_STORE"
 	claudeStoreEnv    = "GO_LLAMA_CHAT_CLAUDE_STORE"
 	remoteLoginEnv    = "GO_LLAMA_CHAT_REMOTE_LOGIN"
+	jobEnv            = "GO_LLAMA_CHAT_JOB"
+	idleTimeoutEnv    = "GO_LLAMA_CHAT_IDLE_TIMEOUT"
 	shutdownTimeout   = 5 * time.Second
 )
 
@@ -55,6 +59,16 @@ func main() {
 	}
 	remoteLogin := flag.Bool("remote-login", remoteLoginDefault,
 		"log in to Claude by pasting a code, for when the browser runs on another computer (env: "+remoteLoginEnv+")")
+	job := flag.String("job", os.Getenv(jobEnv),
+		"Cloud Run job (projects/PROJECT/locations/REGION/jobs/NAME) that runs Claude instead of this process; needs -bucket (env: "+jobEnv+")")
+	idleTimeoutDefault, err := time.ParseDuration(cmp.Or(os.Getenv(idleTimeoutEnv), claude.DefaultIdleTimeout.String()))
+	if err != nil {
+		slog.Error("invalid "+idleTimeoutEnv, "error", err)
+		os.Exit(2)
+	}
+	idleTimeout := flag.Duration("idle-timeout", idleTimeoutDefault,
+		"how long to keep Claude's environment after its last reply (env: "+idleTimeoutEnv+")")
+	jobWorker := flag.Bool("job-worker", false, "work as the job started by a server with -job, then exit")
 	prepareClaude := flag.Bool("prepare-claude", false,
 		"download what delegating to Claude needs, then exit (for building container images)")
 	saveSettings := flag.Bool("save-claude-settings", false,
@@ -79,7 +93,12 @@ func main() {
 	claudeConfig, err := claude.DefaultConfig()
 	if err == nil {
 		claudeConfig.RepoStore, claudeConfig.Store, claudeConfig.RemoteLogin = *repoStore, *claudeStore, *remoteLogin
-		err = run(*addr, *vault, *bucket, *googleClientID, claudeConfig, llmConfig)
+		claudeConfig.IdleTimeout = *idleTimeout
+		if *jobWorker {
+			err = runJob(*bucket, claudeConfig)
+		} else {
+			err = run(*addr, *vault, *bucket, *googleClientID, *job, claudeConfig, llmConfig)
+		}
 	}
 	if err != nil {
 		slog.Error("server stopped", "error", err)
@@ -110,7 +129,39 @@ func saveClaudeSettings(store string) error {
 	return claude.SaveHome(cfg)
 }
 
-func run(addr, vault, bucket, googleClientID string, claudeConfig claude.Config, llmConfig *config.Loader) (err error) {
+// runJob は、-job を指定したサーバーから頼まれた作業を進める。
+func runJob(bucket string, claudeConfig claude.Config) (err error) {
+	if bucket == "" {
+		return fmt.Errorf("-job-worker needs -bucket (%s)", bucketEnv)
+	}
+	handler, data, closeData, err := openData("", bucket)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, closeData()) }()
+	claudeConfig.Data, claudeConfig.Job = data, true
+	delegate, err := claude.New(claudeConfig)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, delegate.Close()) }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runner := newRunner(handler, delegate)
+	runner.StoreFiles = true
+	job := chat.Job{Runner: runner, Data: data, Idle: claudeConfig.IdleTimeout, Timing: chat.DefaultTiming()}
+	return job.Run(ctx)
+}
+
+func newRunner(handler server.Config, delegate *claude.Client) chat.Runner {
+	return chat.Runner{
+		Sessions: handler.Sessions, Attachments: handler.Attachments,
+		Delegate: delegate, Log: delegate.Log, Workspaces: delegate.Workspaces,
+	}
+}
+
+func run(addr, vault, bucket, googleClientID, job string, claudeConfig claude.Config, llmConfig *config.Loader) (err error) {
 	handler, data, closeData, err := openData(vault, bucket)
 	if err != nil {
 		return err
@@ -121,7 +172,7 @@ func run(addr, vault, bucket, googleClientID string, claudeConfig claude.Config,
 	if err != nil {
 		return fmt.Errorf("LLM settings: %w", err)
 	}
-	var generator server.Generator // モデルがなければnilのままにし、Claudeだけが答える
+	var generator chat.Generator // モデルがなければnilのままにし、Claudeだけが答える
 	if cfg.Model == "" {
 		slog.Info("no local model: Claude answers every message")
 	} else {
@@ -143,10 +194,27 @@ func run(addr, vault, bucket, googleClientID string, claudeConfig claude.Config,
 	}
 	defer func() { err = errors.Join(err, delegate.Close()) }()
 
+	runner := newRunner(handler, delegate)
+	var worker chat.Worker // nilなら、このプロセスの中で作業を進める
+	if job != "" {
+		if bucket == "" {
+			return fmt.Errorf("-job needs -bucket (%s)", bucketEnv)
+		}
+		launcher, err := cloudrun.OpenJob(context.Background(), job)
+		if err != nil {
+			return err
+		}
+		worker = &chat.JobWorker{
+			Sessions: handler.Sessions, Log: delegate.Log, Data: data, Launch: launcher.Launch, Timing: chat.DefaultTiming(),
+		}
+	}
+	conversations := chat.New(chat.Config{Runner: runner, Generator: generator, Settings: delegate.Settings, Worker: worker})
+	defer conversations.Close()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	handler.Generator, handler.Static, handler.GoogleClientID = generator, web.Dist(), googleClientID
+	handler.Chat, handler.Static, handler.GoogleClientID = conversations, web.Dist(), googleClientID
 	handler.Delegate, handler.ClaudeSettings = delegate, delegate.Settings
 	handler.Log, handler.Workspaces = delegate.Log, delegate.Workspaces
 	// Cloud Runは、HTTP/2で受けるサービスにだけ、32MiBより大きいリクエストを届ける。
@@ -172,6 +240,7 @@ func run(addr, vault, bucket, googleClientID string, claudeConfig claude.Config,
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+		conversations.Close() // 作業を止めて保存し、経過を流している接続を終わらせる
 		return srv.Shutdown(shutdownCtx)
 	}
 }
