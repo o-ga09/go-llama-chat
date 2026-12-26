@@ -37,7 +37,7 @@ const (
 
 // Engine は読み込んだモデルと、その推論コンテキスト。
 //
-// コンテキストは1つだけ持ち、応答は1つずつ生成する。直前の応答と共通する履歴は計算し直さない。
+// コンテキストは1つだけ持ち、応答は1つずつ生成する。
 type Engine struct {
 	cfg         config.LLM
 	contextSize int
@@ -131,6 +131,14 @@ func (e *Engine) Generate(ctx context.Context, messages []session.Message) iter.
 			return
 		}
 
+		// 前の応答の計算結果を消し、会話を最初から計算し直す。
+		// CachePromptで共通部分を再利用すると、LFM2系のように状態を途中まで巻き戻せないモデルでは、
+		// 残りの部分が消えず、他の会話の内容が応答に混ざる。
+		if err := e.llamaCtx.Reset(); err != nil {
+			yield("", err)
+			return
+		}
+
 		genCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		abandoned := false
@@ -204,7 +212,6 @@ func (e *Engine) params() llama.Params {
 		RepeatPenalty: float32(e.cfg.RepeatPenalty),
 		RepeatLastN:   repeatLastN,
 		Seed:          seed,
-		CachePrompt:   true,
 	}
 }
 

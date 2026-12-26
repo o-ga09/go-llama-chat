@@ -70,6 +70,18 @@ func TestGenerate_StreamsTokens(t *testing.T) {
 	assert.Equal(t, "Hi, あ!", strings.Join(pieces, ""), "会話を続けられること")
 }
 
+func TestGenerate_IsNotAffectedByOtherConversations(t *testing.T) {
+	e := open(t, testModel{reply: "ok", trigger: 'Z'}, func(c *config.LLM) { c.MaxTokens = 3 })
+
+	pieces, err := collect(t.Context(), e, user("Zについて教えて"))
+	require.NoError(t, err)
+	require.Equal(t, "!!!", strings.Join(pieces, ""), "前提: モデルが会話の内容に反応すること")
+
+	pieces, err = collect(t.Context(), e, user("こんにちは"))
+	require.NoError(t, err)
+	assert.Equal(t, "ok", strings.Join(pieces, ""), "前の会話の内容が残っていないこと")
+}
+
 func TestGenerate_MaxTokens(t *testing.T) {
 	e := open(t, testModel{reply: "ab", loop: true}, func(c *config.LLM) { c.MaxTokens = 5 })
 
