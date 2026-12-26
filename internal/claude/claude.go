@@ -1,0 +1,128 @@
+// Package claude は、手元のモデルの手に余る依頼をClaude Codeに任せる。
+//
+// Claude Codeは、github.com/goccy/go-linux がこのプロセスの中で動かすLinuxで実行する。
+// ホストのうち見えるのは、会話ごとの作業場所とClaude Codeの設定の置き場所だけで、Vaultは渡さない。
+package claude
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+var (
+	// ErrNotReady は、環境の準備かログインが済んでいないことを表す。
+	ErrNotReady = errors.New("claude is not ready")
+	// ErrBusy は、同じ会話で別の作業が進んでいることを表す。
+	ErrBusy = errors.New("another task is running in this session")
+)
+
+// Config は Client の置き場所。
+type Config struct {
+	// Vault には設定と委任の記録を置く。
+	Vault string
+	// ConfigDir にはClaude Codeのログイン情報と会話を置く。Vaultは同期されることがあるため、別の場所にする。
+	ConfigDir string
+	// CacheDir にはダウンロードしたClaude CodeとLinuxを置く。
+	CacheDir string
+	// UserSettings は、利用者が普段使っているClaude Codeの設定ファイル。確認の仕方の初期値に使う。
+	UserSettings string
+}
+
+// DefaultConfig はOSの標準の置き場所を使う Config を返す。
+func DefaultConfig(vault string) (Config, error) {
+	config, err := os.UserConfigDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find config directory: %w", err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find cache directory: %w", err)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Config{}, fmt.Errorf("find home directory: %w", err)
+	}
+	return Config{
+		Vault:        vault,
+		ConfigDir:    filepath.Join(config, "go-llama-chat", "claude"),
+		CacheDir:     filepath.Join(cache, "go-llama-chat"),
+		UserSettings: filepath.Join(home, ".claude", "settings.json"),
+	}, nil
+}
+
+// Client はClaude Codeの準備、ログイン、実行をまとめて扱う。
+type Client struct {
+	Settings   *SettingsStore
+	Log        *Log
+	Workspaces *Workspaces
+
+	env       *environment
+	configDir string
+	dial      dialFunc
+
+	mu      sync.Mutex
+	account *Account // nilなら未確認
+	login   *loginAttempt
+	running map[string]bool // 作業中の会話
+}
+
+// New はClientを作る。使い終わったら Close を呼ぶこと。
+func New(cfg Config) (*Client, error) {
+	if err := os.MkdirAll(cfg.ConfigDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create claude config directory: %w", err)
+	}
+	workspaces, err := newWorkspaces(cfg.Vault)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{
+		Settings:   newSettingsStore(cfg.Vault, cfg.UserSettings),
+		Log:        newLog(cfg.Vault),
+		Workspaces: workspaces,
+		env:        newEnvironment(cfg.CacheDir),
+		configDir:  cfg.ConfigDir,
+		dial:       publicDialer.DialContext,
+		running:    map[string]bool{},
+	}, nil
+}
+
+// Close はログインを打ち切り、保存していない作業ファイルを消す。
+func (c *Client) Close() error {
+	c.cancelLogin()
+	return errors.Join(c.env.close(), c.Workspaces.close())
+}
+
+// Status は画面に見せる準備の状況。
+type Status struct {
+	Environment EnvironmentStatus `json:"environment"`
+	Account     Account           `json:"account"`
+	Settings    Settings          `json:"settings"`
+}
+
+// Ready は、すぐに作業を任せられるかを返す。
+func (s Status) Ready() bool {
+	return s.Environment.State == EnvironmentReady && s.Account.LoggedIn
+}
+
+// Status は準備の状況を返す。初回だけ、ログインの確認に1秒ほどかかる。
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	settings, err := c.Settings.Get()
+	if err != nil {
+		return Status{}, err
+	}
+	s := Status{Environment: c.env.status(), Settings: settings}
+	if s.Environment.State != EnvironmentReady {
+		return s, nil
+	}
+	s.Account, err = c.Account(ctx)
+	return s, err
+}
+
+// Prepare は環境のダウンロードを裏で始める。すでに準備済みなら、新しい版に更新する。
+func (c *Client) Prepare() {
+	c.env.prepare()
+}

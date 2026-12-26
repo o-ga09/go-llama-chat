@@ -1,0 +1,367 @@
+package claude
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	linux "github.com/goccy/go-linux"
+	"github.com/goccy/go-linux/oci"
+
+	"github.com/o-ga09/go-llama-chat/internal/atomicfile"
+)
+
+const (
+	// baseImage は作業に使うLinux。集計やファイルの変換によく使われるPythonを含むものにする。
+	baseImage = "python:3.13-slim-bookworm"
+	// claudePackage は、npmが配布するClaude Codeの実行ファイル。go-linuxのCPUに合わせてarm64版を使う。
+	claudePackage   = "@anthropic-ai/claude-code-linux-arm64"
+	defaultRegistry = "https://registry.npmjs.org"
+	manifestName    = "environment.json"
+	imageName       = "linux.img"
+)
+
+var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+[0-9A-Za-z.-]*$`)
+
+// EnvironmentState は環境の準備の進み具合。
+type EnvironmentState string
+
+const (
+	EnvironmentEmpty     EnvironmentState = "empty"
+	EnvironmentPreparing EnvironmentState = "preparing"
+	EnvironmentReady     EnvironmentState = "ready"
+)
+
+// EnvironmentStatus は画面に見せる環境の状況。
+type EnvironmentStatus struct {
+	State EnvironmentState `json:"state"`
+	// Version はClaude Codeの版。
+	Version string `json:"version,omitempty"`
+	// LoadedBytes と TotalBytes は、Claude Codeのダウンロードの進み具合。
+	LoadedBytes int64 `json:"loadedBytes,omitempty"`
+	TotalBytes  int64 `json:"totalBytes,omitempty"`
+	// Failed は、直前の準備に失敗したこと。更新に失敗しても、前の環境は使い続けられる。
+	Failed bool `json:"failed,omitempty"`
+}
+
+type manifest struct {
+	ClaudeVersion string `json:"claudeVersion"`
+	Image         string `json:"image"`
+}
+
+// environment はClaude CodeとLinuxのダウンロードと、VMが使うファイルを受け持つ。
+type environment struct {
+	dir      string
+	registry string
+	// convert はイメージを取得し、go-linuxが直接読める1つのファイルにして書き出す。
+	convert func(ctx context.Context, w io.Writer) error
+
+	cancel context.CancelFunc
+	ctx    context.Context
+	wg     sync.WaitGroup
+
+	mu        sync.Mutex
+	current   EnvironmentStatus
+	image     linux.Image
+	claudeDir string
+	closers   []io.Closer // 更新前のイメージは作業中のVMが使っているため、最後にまとめて閉じる
+}
+
+func newEnvironment(dir string) *environment {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &environment{
+		dir: dir, registry: defaultRegistry, ctx: ctx, cancel: cancel,
+		current: EnvironmentStatus{State: EnvironmentEmpty},
+	}
+	e.convert = e.pullImage
+	if err := e.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("claude environment needs to be prepared again", "error", err)
+	}
+	return e
+}
+
+func (e *environment) close() error {
+	e.cancel()
+	e.wg.Wait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var errs []error
+	for _, c := range e.closers {
+		errs = append(errs, c.Close())
+	}
+	e.closers = nil
+	return errors.Join(errs...)
+}
+
+func (e *environment) status() EnvironmentStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.current
+}
+
+// files はVMに渡すイメージと、Claude Codeの置き場所を返す。
+func (e *environment) files() (linux.Image, string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.claudeDir == "" {
+		return nil, "", ErrNotReady
+	}
+	return e.image, e.claudeDir, nil
+}
+
+// load は前回までに準備した環境を開く。
+func (e *environment) load() error {
+	data, err := os.ReadFile(filepath.Join(e.dir, manifestName))
+	if err != nil {
+		return err
+	}
+	var m manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("decode %s: %w", manifestName, err)
+	}
+	if !versionPattern.MatchString(m.ClaudeVersion) || m.Image != baseImage {
+		return errors.New("environment is outdated")
+	}
+	claudeDir := e.claudeDirOf(m.ClaudeVersion)
+	if _, err := os.Stat(filepath.Join(claudeDir, "claude")); err != nil {
+		return err
+	}
+	f, err := os.Open(filepath.Join(e.dir, imageName))
+	if err != nil {
+		return err
+	}
+	// go-linuxの版が変わって読めなくなったイメージは、ここで分かる。
+	image, err := oci.Read(f)
+	if err != nil {
+		return errors.Join(fmt.Errorf("read linux image: %w", err), f.Close())
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.image, e.claudeDir = image, claudeDir
+	e.closers = append(e.closers, image, f)
+	e.current = EnvironmentStatus{State: EnvironmentReady, Version: m.ClaudeVersion}
+	return nil
+}
+
+func (e *environment) claudeDirOf(version string) string {
+	return filepath.Join(e.dir, "claude-code", version)
+}
+
+// prepare は最新のClaude CodeとLinuxのダウンロードを裏で始める。進行中なら何もしない。
+func (e *environment) prepare() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.current.State == EnvironmentPreparing || e.ctx.Err() != nil {
+		return
+	}
+	previous := e.current
+	e.current = EnvironmentStatus{State: EnvironmentPreparing}
+	e.wg.Go(func() {
+		err := e.download(e.ctx)
+		if err == nil {
+			err = e.load()
+		}
+		if err == nil {
+			return
+		}
+		slog.Error("prepare claude environment", "error", err)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.current = previous
+		e.current.Failed = true
+	})
+}
+
+func (e *environment) download(ctx context.Context) error {
+	if err := os.MkdirAll(e.dir, 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	image := make(chan error, 1)
+	go func() {
+		if e.hasImage() {
+			image <- nil
+			return
+		}
+		// 同じ名前に置き換えても、開いているVMは前のファイルを読み続けられる。
+		r, w := io.Pipe()
+		go func() { w.CloseWithError(e.convert(ctx, w)) }()
+		err := atomicfile.WriteFrom(filepath.Join(e.dir, imageName), r)
+		if err != nil {
+			cancel()
+		}
+		image <- errors.Join(err, r.Close())
+	}()
+	version, err := e.downloadClaude(ctx)
+	if err != nil {
+		cancel()
+	}
+	if err := errors.Join(err, <-image); err != nil {
+		return err
+	}
+	data, err := json.Marshal(manifest{ClaudeVersion: version, Image: baseImage})
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(filepath.Join(e.dir, manifestName), data)
+}
+
+// hasImage は、いま使っているLinuxをそのまま使えるかを返す。Claude Codeだけを更新するときに、取り直さずに済む。
+func (e *environment) hasImage() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.image != nil
+}
+
+func (e *environment) pullImage(ctx context.Context, w io.Writer) (err error) {
+	// go-linuxのキャッシュには、書き出すファイルと同じ大きさの写しが残る。
+	cache, err := os.MkdirTemp(e.dir, "pull-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(cache)) }()
+	image, err := oci.Pull(ctx, baseImage, oci.Options{CacheDir: cache})
+	if err != nil {
+		return fmt.Errorf("pull %s: %w", baseImage, err)
+	}
+	_, err = image.WriteTo(w)
+	return errors.Join(err, image.Close())
+}
+
+// downloadClaude は最新のClaude Codeを取得し、版を返す。すでにあればダウンロードしない。
+func (e *environment) downloadClaude(ctx context.Context) (string, error) {
+	res, err := get(ctx, e.registry+"/"+claudePackage+"/latest")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = res.Body.Close() }()
+	var latest struct {
+		Version string `json:"version"`
+		Dist    struct {
+			Tarball   string `json:"tarball"`
+			Integrity string `json:"integrity"`
+		} `json:"dist"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&latest); err != nil {
+		return "", fmt.Errorf("decode package metadata: %w", err)
+	}
+	if !versionPattern.MatchString(latest.Version) {
+		return "", fmt.Errorf("unexpected version %q", latest.Version)
+	}
+	dir := e.claudeDirOf(latest.Version)
+	target := filepath.Join(dir, "claude")
+	if _, err := os.Stat(target); err == nil {
+		return latest.Version, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return latest.Version, e.fetchBinary(ctx, latest.Dist.Tarball, latest.Dist.Integrity, target)
+}
+
+// fetchBinary は配布物から実行ファイルを取り出す。ハッシュが合うまで target には置かない。
+func (e *environment) fetchBinary(ctx context.Context, tarball, integrity, target string) error {
+	want, ok := strings.CutPrefix(integrity, "sha512-")
+	if !ok {
+		return fmt.Errorf("unsupported integrity %q", integrity)
+	}
+	res, err := get(ctx, tarball)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	digest := sha512.New()
+	body := io.TeeReader(&progressReader{r: res.Body, report: func(loaded int64) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.current.LoadedBytes, e.current.TotalBytes = loaded, max(res.ContentLength, 0)
+	}}, digest)
+	binary, err := findInTar(body, "package/claude")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFrom(target, &verifiedReader{binary: binary, rest: body, digest: digest, want: want})
+}
+
+// verifiedReader は実行ファイルを読ませ、最後に配布物全体のハッシュを確かめる。
+// 合わなければエラーで終わるため、書き込み側はファイルを残さない。
+type verifiedReader struct {
+	binary, rest io.Reader
+	digest       hash.Hash
+	want         string
+}
+
+func (r *verifiedReader) Read(p []byte) (int, error) {
+	n, err := r.binary.Read(p)
+	if !errors.Is(err, io.EOF) {
+		return n, err
+	}
+	if _, err := io.Copy(io.Discard, r.rest); err != nil {
+		return n, err
+	}
+	if got := base64.StdEncoding.EncodeToString(r.digest.Sum(nil)); got != r.want {
+		return n, errors.New("downloaded package does not match its integrity")
+	}
+	return n, io.EOF
+}
+
+func findInTar(r io.Reader, name string) (io.Reader, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, fmt.Errorf("read package: %w", err)
+	}
+	archive := tar.NewReader(gz)
+	for {
+		header, err := archive.Next()
+		if err != nil {
+			return nil, fmt.Errorf("find %s in package: %w", name, err)
+		}
+		if header.Name == name && header.Typeflag == tar.TypeReg {
+			return archive, nil
+		}
+	}
+}
+
+type progressReader struct {
+	r      io.Reader
+	loaded int64
+	report func(loaded int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.loaded += int64(n)
+	p.report(p.loaded)
+	return n, err
+}
+
+func get(ctx context.Context, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, errors.Join(fmt.Errorf("GET %s: %s", url, res.Status), res.Body.Close())
+	}
+	return res, nil
+}

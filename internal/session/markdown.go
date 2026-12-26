@@ -36,11 +36,40 @@ tags:
 		for _, a := range m.Attachments {
 			b.WriteString(attachmentLink(s.ID, a) + "\n")
 		}
+		if d := m.Delegation; d != nil {
+			b.WriteString("\n" + delegationNote(d) + "\n")
+		}
 		if content := strings.TrimSpace(m.Content); content != "" || len(m.Attachments) == 0 {
 			fmt.Fprintf(&b, "\n%s\n", content)
 		}
+		if d := m.Delegation; d != nil {
+			for _, f := range d.Files {
+				if f.SavedPath != "" {
+					fmt.Fprintf(&b, "\n- [[%s]]\n", f.SavedPath)
+				}
+			}
+		}
 	}
 	return b.Bytes()
+}
+
+var delegationNotes = map[DelegationStatus]string{
+	DelegationSetup:    "Claudeの設定待ち",
+	DelegationProposed: "Claudeに任せるか確認中",
+	DelegationRunning:  "Claudeが作業中",
+	DelegationWaiting:  "Claudeが接続の許可を待っています",
+	DelegationDone:     "Claudeが作業",
+	DelegationFailed:   "Claudeの作業は途中で止まりました",
+	DelegationStopped:  "Claudeの作業を停止",
+}
+
+// delegationNote は、応答したのがClaudeであることをノートに残す1行を作る。
+func delegationNote(d *Delegation) string {
+	note := "> " + delegationNotes[d.Status]
+	if d.Model != "" {
+		note += "（" + d.Model + "）"
+	}
+	return note
 }
 
 var linkTextEscaper = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`)

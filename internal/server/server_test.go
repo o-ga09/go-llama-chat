@@ -26,8 +26,11 @@ type fakeGenerator struct {
 	tokens   []string
 	err      error
 	block    bool // tokensを返した後、キャンセルされるまで待つ
+	yes      bool // AskYesNoの答え
 	received []session.Message
 }
+
+func (g *fakeGenerator) AskYesNo(context.Context, string) (bool, error) { return g.yes, nil }
 
 func (g *fakeGenerator) ModelName() string { return "fake-model" }
 
@@ -51,9 +54,11 @@ func (g *fakeGenerator) Generate(ctx context.Context, messages []session.Message
 }
 
 type fixture struct {
-	repo session.Repository
-	gen  *fakeGenerator
-	url  string
+	repo     session.Repository
+	gen      *fakeGenerator
+	delegate *fakeDelegate
+	vault    string
+	url      string
 }
 
 func newFixture(t *testing.T, gen *fakeGenerator) fixture {
@@ -62,12 +67,14 @@ func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	repo, err := session.NewVaultRepository(vault)
 	require.NoError(t, err)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
+	delegate := newFakeDelegate(t, vault)
 	srv := httptest.NewServer(server.New(server.Config{
 		Sessions: repo, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewVaultRepository(vault),
 		Generator: gen, Static: static, GoogleClientID: "client-id",
+		Delegate: delegate, ClaudeSettings: delegate.Settings, Log: delegate.Log, Workspaces: delegate.Workspaces,
 	}))
 	t.Cleanup(srv.Close)
-	return fixture{repo: repo, gen: gen, url: srv.URL}
+	return fixture{repo: repo, gen: gen, delegate: delegate, vault: vault, url: srv.URL}
 }
 
 func (f fixture) createSession(t *testing.T) *session.Session {

@@ -33,6 +33,8 @@ const (
 	// repeatLastN は繰り返しペナルティの対象にする直近のトークン数。llama.cppの既定値に合わせる。
 	repeatLastN       = 64
 	interruptInterval = 5 * time.Millisecond
+	// yesNoTokens は「いいえ」を1バイト1トークンの語彙で書いても足りる数。
+	yesNoTokens = 16
 )
 
 // Engine は読み込んだモデルと、その推論コンテキスト。
@@ -116,15 +118,12 @@ func (e *Engine) ContextSize() int {
 // 他の応答を生成している間は、その終了を待つ。
 func (e *Engine) Generate(ctx context.Context, messages []session.Message) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
-		select {
-		case e.busy <- struct{}{}:
-			defer func() { <-e.busy }()
-		case <-ctx.Done():
-		}
-		if err := ctx.Err(); err != nil {
+		release, err := e.acquire(ctx)
+		if err != nil {
 			yield("", err)
 			return
 		}
+		defer release()
 		prompt, err := e.prompt(messages)
 		if err != nil {
 			yield("", err)
@@ -168,6 +167,54 @@ func (e *Engine) Generate(ctx context.Context, messages []session.Message) iter.
 				"prompt_tokens", result.NPrompt, "reply_tokens", result.NDecoded, "context_size", e.contextSize)
 		}
 	}
+}
+
+// acquire は他の生成が終わるのを待ち、コンテキストを占有する。使い終わったら release を呼ぶこと。
+func (e *Engine) acquire(ctx context.Context) (release func(), err error) {
+	select {
+	case e.busy <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-e.busy
+		return nil, err
+	}
+	return func() { <-e.busy }, nil
+}
+
+// yesNoGrammar は、小さなモデルが質問に答え始めたり前置きを付けたりしないように、出力を2通りに限る。
+const yesNoGrammar = `root ::= "はい" | "いいえ"`
+
+// AskYesNo は「はい」か「いいえ」で答えられる質問をする。会話の履歴や設定したシステムプロンプトは使わない。
+func (e *Engine) AskYesNo(ctx context.Context, question string) (bool, error) {
+	release, err := e.acquire(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	prompt, err := e.model.ApplyChatTemplate(
+		[]llama.Message{{Role: string(session.RoleUser), Content: question}}, e.cfg.ChatTemplate, true)
+	if err != nil {
+		return false, err
+	}
+	if tokens, err := e.model.Tokenize(prompt, true, true); err != nil {
+		return false, err
+	} else if len(tokens) > e.contextSize-yesNoTokens {
+		return false, ErrPromptTooLong
+	}
+	if err := e.llamaCtx.Reset(); err != nil {
+		return false, err
+	}
+	stopWatching := e.interruptWhenDone(ctx)
+	var answer strings.Builder
+	_, err = e.llamaCtx.Stream(prompt, llama.Params{NPredict: yesNoTokens, Grammar: yesNoGrammar},
+		func(piece string) { answer.WriteString(piece) })
+	stopWatching()
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		return false, err
+	}
+	return answer.String() == "はい", nil
 }
 
 // interruptWhenDone は、ctxが終了したら生成を中断する。生成が終わったら stop を呼ぶこと。

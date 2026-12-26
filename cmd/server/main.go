@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/claude"
 	"github.com/o-ga09/go-llama-chat/internal/config"
 	"github.com/o-ga09/go-llama-chat/internal/llm"
 	"github.com/o-ga09/go-llama-chat/internal/profile"
@@ -64,6 +65,16 @@ func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err erro
 	defer func() { err = errors.Join(err, engine.Close()) }()
 	slog.Info("model loaded", "name", engine.ModelName(), "context_size", engine.ContextSize())
 
+	claudeConfig, err := claude.DefaultConfig(vault)
+	if err != nil {
+		return err
+	}
+	delegate, err := claude.New(claudeConfig)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, delegate.Close()) }()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -74,6 +85,10 @@ func run(addr, vault, googleClientID string, llmConfig *config.Loader) (err erro
 			Attachments:    session.NewVaultAttachmentStore(vault),
 			Profiles:       profile.NewVaultRepository(vault),
 			Generator:      engine,
+			Delegate:       delegate,
+			ClaudeSettings: delegate.Settings,
+			Log:            delegate.Log,
+			Workspaces:     delegate.Workspaces,
 			Static:         web.Dist(),
 			GoogleClientID: googleClientID,
 		}),

@@ -1,5 +1,9 @@
+github.com/goccy/go-linux v0.3.0 h1:Zh4PiWll9uvjNqkGXao9z6S4U2nJU71X99c7WuWQkrg=
+github.com/goccy/go-linux v0.3.0/go.mod h1:Ng2CPKpkMbtefEw545CvDYMRPCeGih1XRaoOeM9nr5o=
 github.com/goccy/go-llama v0.6.0 h1:SDdFBabAKyoUDIlAHXPVtALFVKPw0r1gn7uiFBgk/AA=
 github.com/goccy/go-llama v0.6.0/go.mod h1:/Fy0z6JaKeUp/E59KyKc8YDmzUk6EBv4RICGJEB0EjA=
+github.com/goccy/linuxwasm2go v0.4.0 h1:Kigjl9NZgd7/PCw5+qzOnbAH8FsVT11/LW7Orv1Vo8Y=
+github.com/goccy/linuxwasm2go v0.4.0/go.mod h1:zWUfv+mJ5rRb6ghj15dSuWJsJrL3ImO78Oxab91+VGg=
 github.com/goccy/llamawasm2go v0.5.0 h1:NCYh0wSY6QOEKLiPwFF+i+XBaIEcQEi+KvI185PFaLg=
 github.com/goccy/llamawasm2go v0.5.0/go.mod h1:2RraXBB/RS2RBlIol/M/rNvIcdtatKWzt8g7q63MPm0=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
