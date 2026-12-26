@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
 )
@@ -57,10 +58,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, gen *fakeGenerator) fixture {
 	t.Helper()
-	repo, err := session.NewVaultRepository(t.TempDir())
+	vault := t.TempDir()
+	repo, err := session.NewVaultRepository(vault)
 	require.NoError(t, err)
 	static := fstest.MapFS{"index.html": {Data: []byte("<html>app</html>")}}
-	srv := httptest.NewServer(server.New(repo, gen, static))
+	srv := httptest.NewServer(server.New(server.Config{
+		Sessions: repo, Profiles: profile.NewVaultRepository(vault), Generator: gen, Static: static, GoogleClientID: "client-id",
+	}))
 	t.Cleanup(srv.Close)
 	return fixture{repo: repo, gen: gen, url: srv.URL}
 }

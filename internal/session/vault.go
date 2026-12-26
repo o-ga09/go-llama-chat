@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/o-ga09/go-llama-chat/internal/atomicfile"
 )
 
 const chatsDir = "chats"
@@ -118,26 +120,8 @@ func (r *VaultRepository) save(s *Session) error {
 	if err := enc.Encode(s); err != nil {
 		return fmt.Errorf("encode session %s: %w", s.ID, err)
 	}
-	if err := r.writeFile(s.ID+".json", doc.Bytes()); err != nil {
+	if err := atomicfile.Write(filepath.Join(r.dir, s.ID+".json"), doc.Bytes()); err != nil {
 		return err
 	}
-	return r.writeFile(s.ID+".md", renderMarkdown(s))
-}
-
-// writeFile は一時ファイルからのrenameで書き込み、CLIやObsidianに書きかけの内容を読ませない。
-func (r *VaultRepository) writeFile(name string, data []byte) error {
-	tmp, err := os.CreateTemp(r.dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // rename成功後は対象がなく何も起きない
-
-	_, writeErr := tmp.Write(data)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(r.dir, name)); err != nil {
-		return fmt.Errorf("write %s: %w", name, err)
-	}
-	return nil
+	return atomicfile.Write(filepath.Join(r.dir, s.ID+".md"), renderMarkdown(s))
 }

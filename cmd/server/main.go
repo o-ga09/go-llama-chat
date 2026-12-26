@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
 	"github.com/o-ga09/go-llama-chat/internal/stubllm"
@@ -20,26 +21,29 @@ import (
 )
 
 const (
-	vaultEnv        = "GO_LLAMA_CHAT_VAULT"
-	shutdownTimeout = 5 * time.Second
+	vaultEnv          = "GO_LLAMA_CHAT_VAULT"
+	googleClientIDEnv = "GO_LLAMA_CHAT_GOOGLE_CLIENT_ID"
+	shutdownTimeout   = 5 * time.Second
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "listen address")
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
+	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
+		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
 	flag.Parse()
 
-	if err := run(*addr, *vault); err != nil {
+	if err := run(*addr, *vault, *googleClientID); err != nil {
 		slog.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(addr, vault string) error {
+func run(addr, vault, googleClientID string) error {
 	if vault == "" {
 		return fmt.Errorf("vault directory is required: set -vault or %s", vaultEnv)
 	}
-	repo, err := session.NewVaultRepository(vault)
+	sessions, err := session.NewVaultRepository(vault)
 	if err != nil {
 		return err
 	}
@@ -52,8 +56,14 @@ func run(addr, vault string) error {
 	defer stop()
 
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           server.New(repo, generator, web.Dist()),
+		Addr: addr,
+		Handler: server.New(server.Config{
+			Sessions:       sessions,
+			Profiles:       profile.NewVaultRepository(vault),
+			Generator:      generator,
+			Static:         web.Dist(),
+			GoogleClientID: googleClientID,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// 終了時に生成中の応答を打ち切り、そこまでの内容を保存させる。
 		BaseContext: func(net.Listener) context.Context { return ctx },

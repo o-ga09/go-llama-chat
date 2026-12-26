@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/session"
 )
 
@@ -25,14 +26,24 @@ type Generator interface {
 	Generate(ctx context.Context, messages []session.Message) iter.Seq2[string, error]
 }
 
-type server struct {
-	repo session.Repository
-	gen  Generator
+// Config はサーバーが使う依存と設定。
+type Config struct {
+	Sessions  session.Repository
+	Profiles  profile.Repository
+	Generator Generator
+	// Static はビルド済みUI（index.htmlを含む）のルート。
+	Static fs.FS
+	// GoogleClientID を設定すると、画面からGoogleアカウントの名前とアイコンを取り込める。
+	GoogleClientID string
 }
 
-// New はWeb UIとAPIのハンドラを組み立てる。staticはビルド済みUI（index.htmlを含む）のルート。
-func New(repo session.Repository, gen Generator, static fs.FS) http.Handler {
-	s := &server{repo: repo, gen: gen}
+type server struct {
+	Config
+}
+
+// New はWeb UIとAPIのハンドラを組み立てる。
+func New(cfg Config) http.Handler {
+	s := &server{cfg}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/model", s.getModel)
@@ -41,21 +52,26 @@ func New(repo session.Repository, gen Generator, static fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/sessions/{id}", s.getSession)
 	mux.HandleFunc("PATCH /api/sessions/{id}", s.updateSession)
 	mux.HandleFunc("POST /api/chat", s.chat)
+	mux.HandleFunc("GET /api/profile", s.getProfile)
+	mux.HandleFunc("PUT /api/profile/icons/{owner}", s.putIcon)
+	mux.HandleFunc("DELETE /api/profile/icons/{owner}", s.deleteIcon)
+	mux.HandleFunc("PUT /api/profile/google", s.putGoogleAccount)
+	mux.HandleFunc("DELETE /api/profile/google", s.deleteGoogleAccount)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
-	mux.Handle("/", http.FileServerFS(static))
+	mux.Handle("/", http.FileServerFS(s.Static))
 
 	// 認証がないため、他サイトのページからローカルのAPIを操作されるのを防ぐ。
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (s *server) getModel(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"name": s.gen.ModelName()})
+	writeJSON(w, http.StatusOK, map[string]string{"name": s.Generator.ModelName()})
 }
 
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
-	summaries, err := s.repo.List(r.Context())
+	summaries, err := s.Sessions.List(r.Context())
 	if err != nil {
 		writeRepositoryError(w, err)
 		return
@@ -65,7 +81,7 @@ func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createSession(w http.ResponseWriter, r *http.Request) {
 	created := session.New(time.Now())
-	if err := s.repo.Create(r.Context(), created); err != nil {
+	if err := s.Sessions.Create(r.Context(), created); err != nil {
 		writeRepositoryError(w, err)
 		return
 	}
@@ -73,7 +89,7 @@ func (s *server) createSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
-	found, err := s.repo.Get(r.Context(), r.PathValue("id"))
+	found, err := s.Sessions.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeRepositoryError(w, err)
 		return
@@ -89,7 +105,7 @@ func (s *server) updateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pinned must be a boolean")
 		return
 	}
-	updated, err := s.repo.Update(r.Context(), r.PathValue("id"), func(s *session.Session) {
+	updated, err := s.Sessions.Update(r.Context(), r.PathValue("id"), func(s *session.Session) {
 		s.Pinned = *req.Pinned
 	})
 	if err != nil {
