@@ -31,7 +31,7 @@ const sendByKeyboard = () => userEvent.keyboard("{Control>}{Enter}{/Control}");
 
 const dataTransfer = (...files: File[]) => ({ files, types: ["Files"] });
 const drop = (...files: File[]) =>
-  fireEvent.drop(screen.getByRole("main"), { dataTransfer: dataTransfer(...files) });
+  fireEvent.drop(composer(), { dataTransfer: dataTransfer(...files) });
 
 describe("添付ファイル", () => {
   it("ファイルを選んで送ると、本文と一緒に会話へ表示される", async () => {
@@ -70,14 +70,14 @@ describe("添付ファイル", () => {
     expect(screen.queryByRole("list", { name: "送信する添付ファイル" })).not.toBeInTheDocument();
   });
 
-  it("画面にドラッグすると案内を出し、ドロップで添付する", async () => {
+  it("入力欄にドラッグすると案内を出し、ドロップで添付する", async () => {
     await renderApp();
     // 案内はCSSで出し分けるため、その条件の属性を確かめる。
     const guiding = () =>
       screen.getByText("ここにドロップして添付").closest("[data-dragging]") !== null;
     expect(guiding()).toBe(false);
 
-    fireEvent.dragEnter(screen.getByRole("main"), { dataTransfer: dataTransfer(png) });
+    fireEvent.dragEnter(composer(), { dataTransfer: dataTransfer(png) });
     expect(guiding()).toBe(true);
     drop(png, mp4);
 
@@ -86,13 +86,28 @@ describe("添付ファイル", () => {
     expect(guiding()).toBe(false);
   });
 
-  it("サイドバーに落としても、ブラウザにファイルを開かせず添付する", async () => {
+  it.each(["main", "complementary"])(
+    "入力欄の外（%s）では、添付もブラウザでの表示もさせない",
+    async (role) => {
+      await renderApp();
+      const outside = screen.getByRole(role);
+      const transfer = { ...dataTransfer(png), dropEffect: "copy" };
+
+      fireEvent.dragEnter(outside, { dataTransfer: transfer });
+      const over = createEvent.dragOver(outside, { dataTransfer: transfer });
+      fireEvent(outside, over);
+
+      expect(screen.getByText("ここにドロップして添付").closest("[data-dragging]")).toBeNull();
+      expect(over.defaultPrevented).toBe(true);
+      expect(transfer.dropEffect).toBe("none"); // この状態で離すと、dropは起きない
+    },
+  );
+
+  it("入力欄の上では、ドロップを受け付ける", async () => {
     await renderApp();
-    const sidebar = screen.getByRole("complementary");
-    const event = createEvent.drop(sidebar, { dataTransfer: dataTransfer(png) });
-    fireEvent(sidebar, event);
-    expect(event.defaultPrevented).toBe(true);
-    expect((await drafts()).getByRole("img", { name: "猫.png" })).toBeVisible();
+    const transfer = { ...dataTransfer(png), dropEffect: "copy" };
+    fireEvent.dragOver(composer(), { dataTransfer: transfer });
+    expect(transfer.dropEffect).toBe("copy");
   });
 
   it("入力欄に貼り付けた画像を添付する", async () => {

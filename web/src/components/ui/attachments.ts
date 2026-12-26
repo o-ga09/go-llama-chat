@@ -1,13 +1,16 @@
 import { AttachmentPrimitive, ComposerPrimitive } from "@assistant-ui/react";
 import { styled } from "./styled";
 
-/** 画面のどこに落としても添付できるように、全体を囲む。 */
-export const AttachmentDropzone = styled(ComposerPrimitive.AttachmentDropzone, "group/drop h-full");
+/** ファイルを受け付ける範囲。入力欄だけを囲む。 */
+export const AttachmentDropzone = styled(
+  ComposerPrimitive.AttachmentDropzone,
+  "group/drop relative",
+);
 
-/** ファイルをドラッグしている間だけ、会話の上に重ねる。 */
+/** ファイルをドラッグしている間だけ、入力欄に重ねる。 */
 export const DropGuide = styled(
   "div",
-  "pointer-events-none absolute inset-3 z-10 hidden flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-accent bg-accent-soft/90 text-base font-semibold text-accent group-data-dragging/drop:flex",
+  "pointer-events-none absolute inset-0 z-10 hidden items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-accent-soft/95 font-semibold text-accent group-data-dragging/drop:flex",
 );
 
 export const AttachButton = styled(
@@ -36,15 +39,15 @@ export const SentAttachments = styled("div", "flex flex-wrap justify-end gap-2")
 
 export const ImageLink = styled("a", "block");
 
-/** 読み込み前に高さが決まらないため、下限を設けてスクロール位置のずれを抑える。 */
+/** 会話の流れを妨げない大きさにする。元の大きさでは、押して開いた先で見る。 */
 export const SentImage = styled(
   "img",
-  "max-h-80 min-h-16 max-w-full rounded-2xl border border-line object-contain",
+  "max-h-40 min-h-16 max-w-full rounded-xl border border-line object-contain",
 );
 
 export const SentVideo = styled(
   "video",
-  "max-h-80 max-w-full rounded-2xl border border-line bg-ink",
+  "max-h-40 max-w-full rounded-xl border border-line bg-ink",
 );
 
 export const SentAudio = styled("audio", "w-72 max-w-full");

@@ -2,7 +2,7 @@ import { styled } from "./styled";
 
 export const AppShell = styled("div", "flex h-full");
 
-export const MainPane = styled("main", "relative flex min-w-0 flex-1 flex-col");
+export const MainPane = styled("main", "flex min-w-0 flex-1 flex-col");
 
 export const PaneHeader = styled(
   "header",
