@@ -63,6 +63,26 @@ describe("アイコンの設定", () => {
     expect(screen.getByRole("button", { name: "ユーザーのメニュー" })).toHaveFocus();
   });
 
+  it("画面の外側を押すと閉じ、内側を押しても閉じない", async () => {
+    await openSettings();
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("heading", { name: "設定" }));
+    expect(dialog).toBeInTheDocument();
+    await userEvent.click(dialog); // 外側（::backdrop）を押すと、dialog自身がイベントを受け取る
+    expect(dialog).not.toBeInTheDocument();
+  });
+
+  it("内側で押し始めて外側で離しても閉じない", async () => {
+    await openSettings();
+    const dialog = screen.getByRole("dialog");
+    await userEvent.pointer([
+      { keys: "[MouseLeft>]", target: within(dialog).getByRole("heading", { name: "設定" }) },
+      { target: dialog },
+      { keys: "[/MouseLeft]", target: dialog },
+    ]);
+    expect(dialog).toBeInTheDocument();
+  });
+
   it("画像として読めないファイルなら理由を表示する", async () => {
     vi.mocked(toIconDataUrl).mockRejectedValue(new Error("画像を読み込めませんでした"));
     await openSettings();

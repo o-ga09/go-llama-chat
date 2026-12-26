@@ -12,6 +12,7 @@ import {
   ActionButton,
   Dialog,
   DialogHeader,
+  DialogPanel,
   DialogTitle,
   FileButton,
   GoogleButtonSlot,
@@ -30,6 +31,7 @@ import { AGENT_NAME, AgentIcon, DEFAULT_USER_NAME, UserIcon } from "./Avatar";
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const pressedOutside = useRef(false);
   const profile = useProfile();
   const { mutate: update, error } = useUpdateProfile();
   const { user, agent, google } = profile.data ?? {};
@@ -43,56 +45,72 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const shownError = error ?? profile.error;
 
   return (
-    <Dialog ref={dialog} aria-label="設定" onClose={onClose}>
-      <DialogHeader>
-        <DialogTitle>設定</DialogTitle>
-        <IconButton aria-label="設定を閉じる" onClick={() => dialog.current?.close()}>
-          <X size={18} />
-        </IconButton>
-      </DialogHeader>
-      <SettingsList>
-        {shownError && <Alert role="alert">{shownError.message}</Alert>}
-        <SettingsGroup role="group" aria-label={DEFAULT_USER_NAME}>
-          <IconPreview>
-            <UserIcon />
-          </IconPreview>
-          <SettingsBody>
-            <SettingsName>{user?.name || DEFAULT_USER_NAME}</SettingsName>
-            {google?.linked ? (
-              <>
-                <SettingsNote>Googleアカウントの名前とアイコンを使っています</SettingsNote>
-                <ActionButton onClick={() => update(unlinkGoogleAccount)}>連携を解除</ActionButton>
-              </>
-            ) : (
+    <Dialog
+      ref={dialog}
+      aria-label="設定"
+      onClose={onClose}
+      // dialog自身がイベントを受け取るのは、外側（::backdrop）を押したとき。
+      // 内側で押し始めて外側で離したときは閉じないよう、押し始めた場所も見る。
+      onMouseDown={(event) => {
+        pressedOutside.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (pressedOutside.current && event.target === event.currentTarget) dialog.current?.close();
+      }}
+    >
+      <DialogPanel>
+        <DialogHeader>
+          <DialogTitle>設定</DialogTitle>
+          <IconButton aria-label="設定を閉じる" onClick={() => dialog.current?.close()}>
+            <X size={18} />
+          </IconButton>
+        </DialogHeader>
+        <SettingsList>
+          {shownError && <Alert role="alert">{shownError.message}</Alert>}
+          <SettingsGroup role="group" aria-label={DEFAULT_USER_NAME}>
+            <IconPreview>
+              <UserIcon />
+            </IconPreview>
+            <SettingsBody>
+              <SettingsName>{user?.name || DEFAULT_USER_NAME}</SettingsName>
+              {google?.linked ? (
+                <>
+                  <SettingsNote>Googleアカウントの名前とアイコンを使っています</SettingsNote>
+                  <ActionButton onClick={() => update(unlinkGoogleAccount)}>
+                    連携を解除
+                  </ActionButton>
+                </>
+              ) : (
+                <IconActions
+                  customized={!!user?.icon}
+                  onChoose={chooseIcon("user")}
+                  onReset={() => update(() => resetIcon("user"))}
+                >
+                  {google?.clientId && (
+                    <GoogleButton
+                      clientId={google.clientId}
+                      onAccount={(account) => update(() => linkGoogleAccount(account))}
+                    />
+                  )}
+                </IconActions>
+              )}
+            </SettingsBody>
+          </SettingsGroup>
+          <SettingsGroup role="group" aria-label={AGENT_NAME}>
+            <IconPreview>
+              <AgentIcon />
+            </IconPreview>
+            <SettingsBody>
+              <SettingsName>{AGENT_NAME}</SettingsName>
               <IconActions
-                customized={!!user?.icon}
-                onChoose={chooseIcon("user")}
-                onReset={() => update(() => resetIcon("user"))}
-              >
-                {google?.clientId && (
-                  <GoogleButton
-                    clientId={google.clientId}
-                    onAccount={(account) => update(() => linkGoogleAccount(account))}
-                  />
-                )}
-              </IconActions>
-            )}
-          </SettingsBody>
-        </SettingsGroup>
-        <SettingsGroup role="group" aria-label={AGENT_NAME}>
-          <IconPreview>
-            <AgentIcon />
-          </IconPreview>
-          <SettingsBody>
-            <SettingsName>{AGENT_NAME}</SettingsName>
-            <IconActions
-              customized={!!agent?.icon}
-              onChoose={chooseIcon("agent")}
-              onReset={() => update(() => resetIcon("agent"))}
-            />
-          </SettingsBody>
-        </SettingsGroup>
-      </SettingsList>
+                customized={!!agent?.icon}
+                onChoose={chooseIcon("agent")}
+                onReset={() => update(() => resetIcon("agent"))}
+              />
+            </SettingsBody>
+          </SettingsGroup>
+        </SettingsList>
+      </DialogPanel>
     </Dialog>
   );
 }

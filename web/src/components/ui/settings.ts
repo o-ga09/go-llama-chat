@@ -2,8 +2,11 @@ import { styled } from "./styled";
 
 export const Dialog = styled(
   "dialog",
-  "m-auto w-full max-w-md rounded-2xl border border-line bg-canvas p-5 text-ink shadow-xl backdrop:bg-ink/30 max-sm:max-w-[calc(100%-2rem)]",
+  "m-auto w-full max-w-md rounded-2xl border border-line bg-canvas text-ink shadow-xl backdrop:bg-ink/30 max-sm:max-w-[calc(100%-2rem)]",
 );
+
+/** 余白をdialogではなくこちらに持たせ、余白を押しても外側とは見なされないようにする。 */
+export const DialogPanel = styled("div", "p-5");
 
 export const DialogHeader = styled("div", "flex items-center justify-between");
 
