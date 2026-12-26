@@ -55,7 +55,7 @@ type Config struct {
 	RemoteLogin bool
 	// IdleTimeout は、最後の作業から作業環境を止めるまでの時間。0なら DefaultIdleTimeout。
 	IdleTimeout time.Duration
-	// Job は、終わるとディスクが消えるジョブの中で動くこと。会話の続きを次のジョブに引き継ぎ、
+	// Job は、終わるとディスクが消えるジョブの中で動くこと。会話の続きと作業の結果を次のジョブに引き継ぎ、
 	// 時間のかかる確認はCIに任せるようにClaudeに伝える。
 	Job bool
 	// GitHubToken は、GitHubへの通信に付け足すトークンを返す。
@@ -107,7 +107,10 @@ type Client struct {
 
 	remoteLogin bool
 	idleTimeout time.Duration
-	transcripts *transcripts // ジョブでなければnil
+	// 次の3つは、ジョブでなければnil
+	transcripts *transcripts
+	kept        *keptRepositories
+	cache       *packageCache
 	saved       savedState
 	homeMu      sync.Mutex // 普段の設定を写す間、ほかの作業に触れさせない
 	stop        chan struct{}
@@ -162,11 +165,11 @@ func New(cfg Config) (*Client, error) {
 		saved:       savedState{dir: cfg.Store},
 		stop:        make(chan struct{}),
 	}
-	if cfg.Job {
-		c.transcripts = &transcripts{data: cfg.Data, configDir: cfg.ConfigDir}
-	}
 	if err := c.openSaved(); err != nil {
 		return nil, errors.Join(err, c.env.close(), c.Workspaces.close())
+	}
+	if cfg.Job {
+		c.handOver(cfg.Data)
 	}
 	c.repos.clean(time.Now())
 	return c, nil
@@ -195,6 +198,7 @@ func (c *Client) Close() error {
 	c.closeIdle()
 	c.background.Wait()
 	c.saveLogin()
+	c.finishHandOver()
 	return errors.Join(c.env.close(), c.Workspaces.close())
 }
 

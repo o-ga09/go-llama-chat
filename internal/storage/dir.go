@@ -103,3 +103,39 @@ func (d *Dir) Create(_ context.Context, name string, r io.Reader) error {
 	}
 	return nil
 }
+
+func (d *Dir) Replace(_ context.Context, name string, r io.Reader) error {
+	if err := d.mkdir(name); err != nil {
+		return err
+	}
+	return atomicfile.WriteFrom(d.path(name), r)
+}
+
+func (d *Dir) Remove(_ context.Context, name string) error {
+	if err := os.Remove(d.path(name)); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (d *Dir) Walk(_ context.Context, folder string) ([]Entry, error) {
+	var entries []Entry
+	err := fs.WalkDir(os.DirFS(d.root), path.Clean(folder), func(name string, e fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // フォルダーがないか、見ている間に消えた
+		}
+		if err != nil || e.IsDir() {
+			return err
+		}
+		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		entries = append(entries, Entry{Name: name, UpdatedAt: info.ModTime()})
+		return nil
+	})
+	return entries, err
+}

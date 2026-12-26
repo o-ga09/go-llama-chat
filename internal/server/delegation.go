@@ -207,7 +207,7 @@ func (s *server) saveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 		writeRepositoryError(w, err)
 		return
 	}
-	s.Chat.Refresh(updated)
+	s.Chat.Refresh(r.Context(), updated)
 	writeJSON(w, http.StatusOK, updated.Message(message.ID))
 }
 
@@ -266,7 +266,7 @@ func (s *server) importRepository(w http.ResponseWriter, r *http.Request) {
 		writeRepositoryError(w, err)
 		return
 	}
-	s.Chat.Refresh(updated)
+	s.Chat.Refresh(r.Context(), updated)
 	writeJSON(w, http.StatusOK, updated.Message(message.ID))
 }
 

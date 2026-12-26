@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -29,7 +30,9 @@ const (
 	// savedDir は、作ったファイルを保存するフォルダー。
 	savedDir = "Claude"
 	// storedDir は、ジョブが作ったファイルを、画面から見るために置いておくフォルダー。
-	storedDir    = ".go-llama-chat/files"
+	storedDir = ".go-llama-chat/files"
+	// keptWorkDir は、次のジョブに引き継ぐ作業場所を置くフォルダー。
+	keptWorkDir  = ".go-llama-chat/workspaces"
 	maxFiles     = 100
 	maxTitleSize = 60
 )
@@ -47,6 +50,10 @@ var (
 type Workspaces struct {
 	root string
 	data storage.Store
+	// keep は、作業場所を保存先に残し、次のジョブに引き継ぐこと。
+	keep bool
+	mu   sync.Mutex
+	sums map[string]string // 会話ごとの、最後に保存した folder.sum
 }
 
 func newWorkspaces(data storage.Store) (*Workspaces, error) {
@@ -54,7 +61,7 @@ func newWorkspaces(data storage.Store) (*Workspaces, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
-	return &Workspaces{root: root, data: data}, nil
+	return &Workspaces{root: root, data: data, sums: map[string]string{}}, nil
 }
 
 func (w *Workspaces) close() error {
@@ -105,6 +112,120 @@ func (w *Workspaces) Exists(sessionID string) bool {
 	}
 	_, err = os.Stat(dir)
 	return err == nil
+}
+
+func keptWorkName(sessionID string) string { return path.Join(keptWorkDir, sessionID+".tar.gz") }
+
+// Restore は、前のジョブが残した作業場所を取り出す。手元にあるか、残していなければ何もしない。
+//
+// 失敗したら、作業を始めないこと。空の作業場所で上書きし、残してあったものを失ってしまう。
+func (w *Workspaces) Restore(ctx context.Context, sessionID string) error {
+	if !w.keep || sessionID == spareKey {
+		return nil
+	}
+	dir, err := w.dir(sessionID)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.Exists(sessionID) {
+		return nil
+	}
+	if err := restoreFolder(ctx, w.data, keptWorkName(sessionID), dir); err != nil {
+		return fmt.Errorf("restore workspace: %w", err)
+	}
+	return nil
+}
+
+// save は、作業場所を残す。最初の1回は、変わっていなくても保存し、使った日時を新しくする。
+func (w *Workspaces) save(ctx context.Context, sessionID string) error {
+	if !w.keep {
+		return nil
+	}
+	root, err := w.open(sessionID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, err := listFolder(root, remadeDirs, maxKeptFile)
+	if err != nil {
+		return fmt.Errorf("save workspace: %w", err)
+	}
+	if w.sums[sessionID] == f.sum {
+		return nil
+	}
+	if f.size > maxKeptWork {
+		return fmt.Errorf("save workspace: %d bytes is too large", f.size)
+	}
+	if len(f.skipped) > 0 {
+		slog.Warn("some files are too large to keep", "session", sessionID, "count", len(f.skipped))
+	}
+	if err := saveFolder(ctx, w.data, keptWorkName(sessionID), root, f); err != nil {
+		return fmt.Errorf("save workspace: %w", err)
+	}
+	w.sums[sessionID] = f.sum
+	return nil
+}
+
+// clean は、長く使っていない会話の、作業場所と、画面から見るために写したファイルを消す。
+func (w *Workspaces) clean(ctx context.Context, now time.Time) error {
+	kept, err := w.data.Walk(ctx, keptWorkDir)
+	if err != nil {
+		return err
+	}
+	stored, err := w.data.Walk(ctx, storedDir)
+	if err != nil {
+		return err
+	}
+	usedAt := map[string]time.Time{}
+	use := func(id string, at time.Time) {
+		if at.After(usedAt[id]) {
+			usedAt[id] = at
+		}
+	}
+	storedID := func(e storage.Entry) string {
+		id, _, _ := strings.Cut(strings.TrimPrefix(e.Name, storedDir+"/"), "/")
+		return id
+	}
+	keptID := func(e storage.Entry) string { return strings.TrimSuffix(path.Base(e.Name), ".tar.gz") }
+	for _, e := range kept {
+		use(keptID(e), e.UpdatedAt)
+	}
+	for _, e := range stored {
+		use(storedID(e), e.UpdatedAt)
+	}
+	var errs []error
+	remove := func(id, name string) {
+		if now.Sub(usedAt[id]) >= treeLifetime {
+			errs = append(errs, w.data.Remove(ctx, name))
+		}
+	}
+	for _, e := range stored {
+		remove(storedID(e), e.Name)
+	}
+	for _, e := range kept { // 途中で失敗しても、次に見つけられるよう、後で消す
+		remove(keptID(e), e.Name)
+	}
+	return errors.Join(errs...)
+}
+
+// Stored は、Store で写したファイルのうち、残っているものの場所を返す。
+func (w *Workspaces) Stored(ctx context.Context, sessionID string) (map[string]bool, error) {
+	if !sessionIDPattern.MatchString(sessionID) {
+		return nil, ErrFileNotFound
+	}
+	entries, err := w.data.Walk(ctx, path.Join(storedDir, sessionID))
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name] = true
+	}
+	return names, nil
 }
 
 // Input は作業場所に渡すファイル。

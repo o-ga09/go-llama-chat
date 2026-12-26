@@ -112,21 +112,22 @@ func runGit(ctx context.Context, dir string, env []string, input string, args ..
 }
 
 // repositorySource は、複製の元にするリポジトリのパスを返す。mirrorは、GitHubから取得したものであること。
-func (c *Client) repositorySource(ctx context.Context, r session.CodeRepository) (path string, mirror bool, err error) {
+// pinsは、GitHubから消えていても残しておくコミット。
+func (c *Client) repositorySource(ctx context.Context, r session.CodeRepository, pins []string) (path string, mirror bool, err error) {
 	if err := c.ValidateRepository(r); err != nil {
 		return "", false, err
 	}
 	if r.Path != "" {
 		return r.Path, false, nil
 	}
-	path, err = c.mirror(ctx, r.GitHub)
+	path, err = c.mirror(ctx, r.GitHub, pins)
 	return path, true, err
 }
 
 // mirror は、GitHubのリポジトリを手元に写し、そのパスを返す。2回目からは差分だけを取得する。
 //
 // クラウドのようにディスクが残らない環境では、RepoStoreに1つのファイルとして保存し、次の起動で使う。
-func (c *Client) mirror(ctx context.Context, name string) (string, error) {
+func (c *Client) mirror(ctx context.Context, name string, pins []string) (string, error) {
 	c.mirrors.Lock()
 	defer c.mirrors.Unlock()
 	var env []string
@@ -171,10 +172,46 @@ func (c *Client) mirror(ctx context.Context, name string) (string, error) {
 	if _, err := hostGit(ctx, path, env, "fetch", "--quiet", "--prune", "origin"); err != nil {
 		return "", err
 	}
+	if err := pin(ctx, path, pins); err != nil {
+		return "", err
+	}
 	if saved == "" {
 		return path, nil
 	}
 	return path, storeBundle(ctx, path, saved)
+}
+
+// pin は、コミットに名前を付け、storeBundle で保存するものに含める。もうないものは飛ばす。
+// 前に付けた名前は、GitHubにないので、取得のたびに消えている。
+func pin(ctx context.Context, mirror string, oids []string) error {
+	oids, err := existing(ctx, mirror, oids)
+	if err != nil || len(oids) == 0 {
+		return err
+	}
+	var updates strings.Builder
+	for _, oid := range oids {
+		fmt.Fprintf(&updates, "update refs/go-llama-chat/pin/%s %s\n", oid, oid)
+	}
+	_, err = hostGitInput(ctx, mirror, updates.String(), "update-ref", "--stdin")
+	return err
+}
+
+// existing は、リポジトリにあるコミットだけを返す。
+func existing(ctx context.Context, repo string, oids []string) ([]string, error) {
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	out, err := hostGitInput(ctx, repo, strings.Join(oids, "\n")+"\n", "cat-file", "--batch-check=%(objecttype) %(objectname)")
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for line := range strings.Lines(out) {
+		if oid, ok := strings.CutPrefix(strings.TrimSpace(line), "commit "); ok {
+			found = append(found, oid)
+		}
+	}
+	return found, nil
 }
 
 // storeBundle は、保存した後に変わっていれば、リポジトリを1つのファイルにして保存する。

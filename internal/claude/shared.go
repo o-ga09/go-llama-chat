@@ -164,8 +164,8 @@ func sourceRefs(ctx context.Context, source string, mirror bool) (refs map[strin
 }
 
 // prepare は、VMを起動する前のホスト側の準備をする。初めてなら複製を作り、2回目からは増えた分だけを渡す。
-// 返した state は、VMが受け取った後に保存すること。
-func (s shared) prepare(ctx context.Context, source string, mirror bool, tree string) (sharedState, error) {
+// 返した state は、VMが受け取った後に保存すること。pinsのうち、まだ渡していないものも渡す。
+func (s shared) prepare(ctx context.Context, source string, mirror bool, tree string, pins []string) (sharedState, error) {
 	refs, head, err := sourceRefs(ctx, source, mirror)
 	if err != nil {
 		return sharedState{}, err
@@ -200,7 +200,11 @@ func (s shared) prepare(ctx context.Context, source string, mirror bool, tree st
 			fmt.Fprintf(&updates, "delete %s\n", ref)
 		}
 	}
-	if err := s.bundle(ctx, source, append(added, head), state.Refs); err != nil {
+	pins, err = existing(ctx, source, pins)
+	if err != nil {
+		return sharedState{}, err
+	}
+	if err := s.bundle(ctx, source, append(append(added, head), pins...), state.Refs); err != nil {
 		return sharedState{}, err
 	}
 	state.Refs = refs

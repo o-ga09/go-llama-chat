@@ -32,7 +32,8 @@ const systemPrompt = `ここは利用者のパソコンから隔離されたLinu
 // 作業環境のCPUの再現が遅く、画面の型チェックに約6分かかり、画面操作のテストは制限時間を超えて失敗する。
 const jobPrompt = `
 - この環境はクラウドにあり、CPUがとても遅いです。画面（Web）の型チェック・テスト・ビルドや、プロジェクト全体のビルドのような重い処理は実行せず、CIに任せてください。確かめるのは、変更に関係する小さなテストまでにし、実行しなかったものは最後に伝えてください。
-- この環境は、しばらく使わないと消えます。GitHubにpushしていないコミットと、コミットしていない変更は残りません。残っていれば、最後に伝えてください。`
+- この環境は、しばらく使わないと消えます。次の作業に引き継ぐのは、リポジトリのブランチ、コミットしていない変更、` + guestWorkDir + ` のファイルだけです。.gitignore の対象、node_modules、100MBを超えるファイル、git stash は引き継ぎません。
+- 利用者が結果を受け取れるのは、GitHubにpushしたものだけです。pushしていない変更があれば、最後に伝えてください。`
 
 // StartStep は、作業環境を起動している間に見せる手順を返す。
 func StartStep(status session.StepStatus) session.DelegationStep {
@@ -92,6 +93,9 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 	}
 	defer func() { c.release(task.SessionID, l) }()
 
+	if err := c.Workspaces.Restore(ctx, task.SessionID); err != nil {
+		return Result{}, err
+	}
 	hadFiles := c.Workspaces.Exists(task.SessionID)
 	booting := false
 	showBoot := func() {
@@ -116,7 +120,7 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		if !booting {
 			showBoot()
 		}
-		started, err := c.start(ctx, workDir, treeOf(task.SessionID, task.Repository), task.Repository, task.Settings)
+		started, err := c.start(ctx, task.SessionID, workDir, treeOf(task.SessionID, task.Repository), task.Repository, task.Settings)
 		if err != nil {
 			return Result{}, err
 		}
@@ -128,6 +132,8 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 			prompt = c.workspaceNote(hadFiles, task.Repository != nil) + prompt
 		}
 	}
+	stopKeeping := c.keepWork(task.SessionID, l)
+	defer stopKeeping()
 	l.gate.begin(ctx, task.Settings, task.Ask)
 	reply, err := c.runTurn(ctx, l, task, prompt, func(e Event) {
 		if booting {
@@ -152,6 +158,7 @@ func (c *Client) Run(ctx context.Context, task Task, emit func(Event)) (result R
 		c.repos.touch(*l.vm.repo, l.tree, repository)
 		result.Repository, result.Tree = repository, l.tree
 	}
+	stopKeeping()
 	files, listErr := c.Workspaces.changes(task.SessionID, before)
 	result.Files = files
 	return result, errors.Join(err, listErr)

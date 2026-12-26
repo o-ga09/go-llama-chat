@@ -122,7 +122,7 @@ deploy() {
   retry gc run jobs deploy "$JOB" --region "$REGION" --image "$IMAGE" --args=-job-worker \
     --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
     --add-volume-mount volume=store,mount-path=/store \
-    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_BUCKET=$BUCKET/data,GO_LLAMA_CHAT_IDLE_TIMEOUT=${IDLE_TIMEOUT:-15m}" \
+    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_REPO_STORE=/store/repos,GO_LLAMA_CHAT_BUCKET=$BUCKET/data,GO_LLAMA_CHAT_IDLE_TIMEOUT=${IDLE_TIMEOUT:-15m}" \
     --cpu 4 --memory 8Gi --tasks 1 --max-retries 0 --task-timeout 24h \
     --service-account "$ACCOUNT" "$secrets"
   # サービスに許可するのは、このジョブの起動と停止だけ。設定を変えての起動は許可しない。

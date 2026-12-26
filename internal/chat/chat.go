@@ -462,7 +462,7 @@ func (c *Chat) Get(ctx context.Context, id string) (*session.Session, error) {
 			}
 		}
 	}
-	c.Refresh(conversation)
+	c.Refresh(ctx, conversation)
 	return conversation, nil
 }
 
@@ -472,20 +472,40 @@ func (c *Chat) isStarting(sessionID string) bool {
 }
 
 // Refresh は、作ったファイルとリポジトリの、いまの状態を反映する。
-func (c *Chat) Refresh(conversation *session.Session) {
+func (c *Chat) Refresh(ctx context.Context, conversation *session.Session) {
 	hasFiles := c.Workspaces.Exists(conversation.ID)
+	stored := c.storedFiles(ctx, conversation)
 	for _, m := range conversation.Messages {
 		d := m.Delegation
 		if d == nil {
 			continue
 		}
 		for i := range d.Files {
-			d.Files[i].Expired = !hasFiles && d.Files[i].StoredPath == ""
+			if name := d.Files[i].StoredPath; name != "" {
+				d.Files[i].Expired = stored != nil && !stored[name]
+			} else {
+				d.Files[i].Expired = !hasFiles
+			}
 		}
 		if d.Repository != nil && conversation.Repository != nil {
 			d.Repository.Importable = d.Repository.Commits > 0 && c.Delegate.CanImport(conversation.ID, *conversation.Repository)
 		}
 	}
+}
+
+// storedFiles は、保存先に写したファイルのうち残っているものを返す。写していないか、確かめられなければnilを返す。
+func (c *Chat) storedFiles(ctx context.Context, conversation *session.Session) map[string]bool {
+	if !slices.ContainsFunc(conversation.Messages, func(m session.Message) bool {
+		return m.Delegation != nil && slices.ContainsFunc(m.Delegation.Files, func(f session.DelegationFile) bool { return f.StoredPath != "" })
+	}) {
+		return nil
+	}
+	stored, err := c.Workspaces.Stored(ctx, conversation.ID)
+	if err != nil {
+		slog.Warn("list stored files", "session", conversation.ID, "error", err)
+		return nil
+	}
+	return stored
 }
 
 func delegated(messages []session.Message) bool {

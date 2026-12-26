@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,6 +84,37 @@ func TestStore(t *testing.T) {
 				got, err := s.Read(t.Context(), "Claude/題名/a.txt")
 				require.NoError(t, err)
 				assert.Equal(t, "1", string(got))
+			})
+
+			t.Run("正常系: 置き換えと削除ができる", func(t *testing.T) {
+				s, cause := open(t), errors.New("connection lost")
+				require.NoError(t, s.Replace(t.Context(), "a/b", strings.NewReader("1")))
+				require.NoError(t, s.Replace(t.Context(), "a/b", strings.NewReader("2")))
+				err := s.Replace(t.Context(), "a/b", io.MultiReader(strings.NewReader("途中"), iotest.ErrReader(cause)))
+				require.ErrorIs(t, err, cause)
+				got, err := s.Read(t.Context(), "a/b")
+				require.NoError(t, err)
+				assert.Equal(t, "2", string(got), "失敗したら、前のものを残すこと")
+				require.NoError(t, s.Remove(t.Context(), "a/b"))
+				require.NoError(t, s.Remove(t.Context(), "a/b"), "なければ何もしないこと")
+				_, err = s.Read(t.Context(), "a/b")
+				assert.ErrorIs(t, err, fs.ErrNotExist)
+			})
+
+			t.Run("正常系: 下の階層も含めて一覧にする", func(t *testing.T) {
+				s := open(t)
+				for _, name := range []string{"a/c/2", "a/1", "ab/3"} {
+					require.NoError(t, s.Create(t.Context(), name, strings.NewReader("x")))
+				}
+				entries, err := s.Walk(t.Context(), "a")
+				require.NoError(t, err)
+				require.Len(t, entries, 2)
+				assert.Equal(t, "a/1", entries[0].Name)
+				assert.Equal(t, "a/c/2", entries[1].Name)
+				assert.WithinDuration(t, time.Now(), entries[0].UpdatedAt, time.Minute)
+				entries, err = s.Walk(t.Context(), "missing")
+				require.NoError(t, err)
+				assert.Empty(t, entries)
 			})
 
 			t.Run("異常系: 途中で読み込みに失敗したら、何も残さない", func(t *testing.T) {
