@@ -96,5 +96,5 @@ clean() {
 
 case "${1:-}" in
 build | measure | clean) "$1" ;;
-*) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+*) sed -n '2,9s/^# \{0,1\}//p' "$(basename "$0")"; exit 2 ;;
 esac

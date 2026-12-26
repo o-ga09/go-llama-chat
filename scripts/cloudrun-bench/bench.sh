@@ -5,6 +5,7 @@
 #   ./bench.sh build     イメージを手元で作る（GCPには触らない）
 #   ./bench.sh setup     レジストリ、権限のないサービスアカウント、ジョブ、非公開のサービスを作る
 #   ./bench.sh measure   計測し、結果を out/results に集める（part を指定すると、その分だけ）
+#   ./bench.sh rerun 2 boot boot   指定したCPU数のジョブだけを、今の設定で測り直す
 #   ./bench.sh collect   ログだけを集め直す
 #   ./bench.sh clean     setup で作ったものだけを消す
 #
@@ -27,7 +28,8 @@ need_project() {
   IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/$NAME/bench:latest
   ACCOUNT=$NAME@$PROJECT_ID.iam.gserviceaccount.com
 }
-memory_for() { case $1 in 2) echo 4Gi ;; 4) echo 8Gi ;; 8) echo 16Gi ;; esac }
+# 作業環境のLinuxが起動時に4GiBを確保するため、4GiBのジョブでは起動に失敗する。
+memory_for() { case $1 in 2 | 4) echo 8Gi ;; 8) echo 16Gi ;; esac }
 
 build() {
   local root cache stage=$OUT/image
@@ -195,6 +197,16 @@ measure() {
   say "結果: $RESULTS"
 }
 
+# rerun は、1つのジョブだけを測り直す。ほかの計測の途中でも使える。
+rerun() {
+  need_project
+  mkdir -p "$RESULTS"
+  gc run jobs update "$NAME-$1" --region "$REGION" --memory "$(memory_for "$1")"
+  executions "$@"
+  sleep 30
+  collect
+}
+
 clean() {
   need_project
   local cpu
@@ -212,5 +224,10 @@ clean() {
 case "${1:-}" in
 build | setup | collect | clean) "$1" ;;
 measure) measure "${2:-all}" ;;
-*) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
+rerun)
+  [ $# -ge 3 ] || die "例: ./bench.sh rerun 2 boot boot"
+  shift
+  rerun "$@"
+  ;;
+*) sed -n '2,13s/^# \{0,1\}//p' "$(basename "$0")"; exit 2 ;;
 esac
