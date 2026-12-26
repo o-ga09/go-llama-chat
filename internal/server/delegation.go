@@ -526,7 +526,7 @@ func (s *server) getWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", time.Time{}, content)
 }
 
-// saveWorkspaceFiles は、選んだファイルをVaultに保存し、更新後の発言を返す。
+// saveWorkspaceFiles は、選んだファイルを会話と同じ保存先に残し、更新後の発言を返す。
 func (s *server) saveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Paths []string `json:"paths"`
@@ -550,7 +550,7 @@ func (s *server) saveWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
 		if f.SavedPath != "" || !slices.Contains(req.Paths, f.Path) {
 			continue
 		}
-		target, err := s.Workspaces.Save(conversation.ID, conversation.Title, f.Path)
+		target, err := s.Workspaces.Save(r.Context(), conversation.ID, conversation.Title, f.Path)
 		if err != nil {
 			writeWorkspaceError(w, err)
 			return

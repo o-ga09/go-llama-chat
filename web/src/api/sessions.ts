@@ -27,7 +27,7 @@ export type DelegationStep = {
 export type DelegationFile = {
   path: string;
   size: number;
-  /** Vaultに保存した先。 */
+  /** 保存した先。保存先の中でのパス。 */
   savedPath?: string;
   /** 保存しないまま、作業場所がなくなった。 */
   expired?: boolean;

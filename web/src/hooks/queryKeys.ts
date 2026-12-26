@@ -1,5 +1,6 @@
 export const queryKeys = {
   model: ["model"],
+  storage: ["storage"],
   profile: ["profile"],
   sessionList: ["sessions"],
   claude: ["claude"],

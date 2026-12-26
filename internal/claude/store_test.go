@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 func TestSettings(t *testing.T) {
@@ -44,7 +45,7 @@ func TestSettings(t *testing.T) {
 			vault, user := t.TempDir(), filepath.Join(t.TempDir(), "settings.json")
 			require.NoError(t, os.WriteFile(user, []byte(tt.user), 0o600))
 
-			got, err := newSettingsStore(vault, user).Get()
+			got, err := newSettingsStore(storage.NewDir(vault), user).Get()
 
 			require.NoError(t, err)
 			assert.Equal(t, Settings{Mode: tt.want, Suggest: true, AllowedHosts: []string{}}, got)
@@ -54,15 +55,15 @@ func TestSettings(t *testing.T) {
 	t.Run("正常系: 選んだ後は、Claude Codeの設定より優先する", func(t *testing.T) {
 		vault, user := t.TempDir(), filepath.Join(t.TempDir(), "settings.json")
 		require.NoError(t, os.WriteFile(user, []byte(`{"permissions":{"defaultMode":"auto"}}`), 0o600))
-		_, err := newSettingsStore(vault, user).Update(func(s *Settings) { s.Mode, s.Suggest = ModeManual, false })
+		_, err := newSettingsStore(storage.NewDir(vault), user).Update(func(s *Settings) { s.Mode, s.Suggest = ModeManual, false })
 		require.NoError(t, err)
-		got, err := newSettingsStore(vault, user).Get()
+		got, err := newSettingsStore(storage.NewDir(vault), user).Get()
 		require.NoError(t, err)
 		assert.Equal(t, Settings{Mode: ModeManual, AllowedHosts: []string{}}, got)
 	})
 
 	t.Run("異常系: 知らない値は保存しない", func(t *testing.T) {
-		store := newSettingsStore(t.TempDir(), "")
+		store := newSettingsStore(storage.NewDir(t.TempDir()), "")
 		for _, edit := range []func(*Settings){
 			func(s *Settings) { s.Mode = "yolo" },
 			func(s *Settings) { s.Model = "--dangerously" },
@@ -75,7 +76,7 @@ func TestSettings(t *testing.T) {
 
 func TestLog(t *testing.T) {
 	vault := t.TempDir()
-	log := newLog(vault)
+	log := newLog(storage.NewDir(vault))
 	entries, err := log.List()
 	require.NoError(t, err)
 	assert.Empty(t, entries)
@@ -83,13 +84,13 @@ func TestLog(t *testing.T) {
 	base := time.Date(2026, 12, 26, 15, 0, 0, 0, time.UTC)
 	require.NoError(t, log.Append(LogEntry{ID: "a", StartedAt: base, Status: session.DelegationRunning}))
 	require.NoError(t, log.Append(LogEntry{ID: "b", StartedAt: base.Add(time.Minute), Status: session.DelegationRunning}))
-	f, err := os.OpenFile(log.path, os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(filepath.Join(vault, logName), os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
 	_, err = f.WriteString("{broken\n")
 	require.NoError(t, errors.Join(err, f.Close()))
 	require.NoError(t, log.Append(LogEntry{ID: "a", StartedAt: base, Status: session.DelegationDone, DurationMS: 5}))
 
-	entries, err = newLog(vault).List()
+	entries, err = newLog(storage.NewDir(vault)).List()
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
 	assert.Equal(t, "b", entries[0].ID, "新しい順に並ぶこと")
@@ -135,18 +136,18 @@ func TestJudge(t *testing.T) {
 
 func TestWorkspaces_Save(t *testing.T) {
 	vault := t.TempDir()
-	w, err := newWorkspaces(vault)
+	w, err := newWorkspaces(storage.NewDir(vault))
 	require.NoError(t, err)
 	_, _, err = w.prepare(sessionID, []Input{input("../report.md", "1"), input("report.md", "2"), input("report.md", "3")})
 	require.NoError(t, err)
 
-	saved, err := w.Save(sessionID, "売上: 2026/12…", "report.md")
+	saved, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report.md")
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report.md", saved)
-	again, err := w.Save(sessionID, "売上: 2026/12…", "report 2.md")
+	again, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report 2.md")
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report 2.md", again)
-	third, err := w.Save(sessionID, "売上: 2026/12…", "report.md")
+	third, err := w.Save(t.Context(), sessionID, "売上: 2026/12…", "report.md")
 	require.NoError(t, err)
 	assert.Equal(t, "Claude/売上 202612/report 3.md", third, "保存済みのファイルを上書きしないこと")
 	content, err := os.ReadFile(filepath.Join(vault, saved))
@@ -162,7 +163,7 @@ func TestWorkspaces_DoesNotFollowLinksOutside(t *testing.T) {
 	vault := t.TempDir()
 	secret := filepath.Join(t.TempDir(), "secret.txt")
 	require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
-	w, err := newWorkspaces(vault)
+	w, err := newWorkspaces(storage.NewDir(vault))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, w.close()) })
 	dir, before, err := w.prepare(sessionID, nil)
@@ -177,7 +178,7 @@ func TestWorkspaces_DoesNotFollowLinksOutside(t *testing.T) {
 	for _, name := range []string{"link.txt", "dir/secret.txt", "../secret.txt", secret, "missing"} {
 		_, err := w.Open(sessionID, name)
 		require.ErrorIs(t, err, ErrFileNotFound, name)
-		_, err = w.Save(sessionID, "x", name)
+		_, err = w.Save(t.Context(), sessionID, "x", name)
 		require.ErrorIs(t, err, ErrFileNotFound, name)
 	}
 	_, err = w.Open("../"+sessionID, "x")

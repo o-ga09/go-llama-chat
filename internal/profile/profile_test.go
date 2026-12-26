@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/o-ga09/go-llama-chat/internal/profile"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 const pngHeader = "\x89PNG\r\n\x1a\n"
@@ -73,9 +74,9 @@ func TestGoogleAccount_Validate(t *testing.T) {
 	assert.ErrorIs(t, profile.GoogleAccount{Picture: "javascript:alert(1)"}.Validate(), profile.ErrInvalid)
 }
 
-func TestVaultRepository(t *testing.T) {
+func TestStoreRepository(t *testing.T) {
 	vault := t.TempDir()
-	repo := profile.NewVaultRepository(vault)
+	repo := profile.NewStoreRepository(storage.NewDir(vault))
 
 	got, err := repo.Get(t.Context())
 	require.NoError(t, err, "まだ保存していなくても読めること")
@@ -86,7 +87,7 @@ func TestVaultRepository(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, updated)
 
-	got, err = profile.NewVaultRepository(vault).Get(t.Context())
+	got, err = profile.NewStoreRepository(storage.NewDir(vault)).Get(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 

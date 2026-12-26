@@ -22,12 +22,14 @@ import (
 	"github.com/o-ga09/go-llama-chat/internal/profile"
 	"github.com/o-ga09/go-llama-chat/internal/server"
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 	"github.com/o-ga09/go-llama-chat/web"
 )
 
 const (
 	addrEnv           = "GO_LLAMA_CHAT_ADDR"
 	vaultEnv          = "GO_LLAMA_CHAT_VAULT"
+	bucketEnv         = "GO_LLAMA_CHAT_BUCKET"
 	googleClientIDEnv = "GO_LLAMA_CHAT_GOOGLE_CLIENT_ID"
 	repoStoreEnv      = "GO_LLAMA_CHAT_REPO_STORE"
 	claudeStoreEnv    = "GO_LLAMA_CHAT_CLAUDE_STORE"
@@ -38,6 +40,8 @@ const (
 func main() {
 	addr := flag.String("addr", cmp.Or(os.Getenv(addrEnv), "127.0.0.1:8080"), "listen address (env: "+addrEnv+")")
 	vault := flag.String("vault", os.Getenv(vaultEnv), "vault directory for chat history (env: "+vaultEnv+")")
+	bucket := flag.String("bucket", os.Getenv(bucketEnv),
+		"Cloud Storage location (gs://bucket/folder) that keeps everything instead of -vault (env: "+bucketEnv+")")
 	googleClientID := flag.String("google-client-id", os.Getenv(googleClientIDEnv),
 		"OAuth client ID for importing the name and icon from a Google account (env: "+googleClientIDEnv+")")
 	repoStore := flag.String("repo-store", os.Getenv(repoStoreEnv),
@@ -72,10 +76,10 @@ func main() {
 		return
 	}
 
-	claudeConfig, err := claude.DefaultConfig(*vault)
+	claudeConfig, err := claude.DefaultConfig()
 	if err == nil {
 		claudeConfig.RepoStore, claudeConfig.Store, claudeConfig.RemoteLogin = *repoStore, *claudeStore, *remoteLogin
-		err = run(*addr, *vault, *googleClientID, claudeConfig, llmConfig)
+		err = run(*addr, *vault, *bucket, *googleClientID, claudeConfig, llmConfig)
 	}
 	if err != nil {
 		slog.Error("server stopped", "error", err)
@@ -86,7 +90,7 @@ func main() {
 func prepare() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := claude.DefaultConfig("")
+	cfg, err := claude.DefaultConfig()
 	if err != nil {
 		return err
 	}
@@ -98,7 +102,7 @@ func saveClaudeSettings(store string) error {
 	if store == "" {
 		return fmt.Errorf("where to save is required: set -claude-store or %s", claudeStoreEnv)
 	}
-	cfg, err := claude.DefaultConfig("")
+	cfg, err := claude.DefaultConfig()
 	if err != nil {
 		return err
 	}
@@ -106,14 +110,12 @@ func saveClaudeSettings(store string) error {
 	return claude.SaveHome(cfg)
 }
 
-func run(addr, vault, googleClientID string, claudeConfig claude.Config, llmConfig *config.Loader) (err error) {
-	if vault == "" {
-		return fmt.Errorf("vault directory is required: set -vault or %s", vaultEnv)
-	}
-	sessions, err := session.NewVaultRepository(vault)
+func run(addr, vault, bucket, googleClientID string, claudeConfig claude.Config, llmConfig *config.Loader) (err error) {
+	handler, data, closeData, err := openData(vault, bucket)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, closeData()) }()
 
 	cfg, err := llmConfig.Load(os.LookupEnv)
 	if err != nil {
@@ -134,6 +136,7 @@ func run(addr, vault, googleClientID string, claudeConfig claude.Config, llmConf
 		generator = engine
 	}
 
+	claudeConfig.Data = data
 	delegate, err := claude.New(claudeConfig)
 	if err != nil {
 		return err
@@ -143,27 +146,25 @@ func run(addr, vault, googleClientID string, claudeConfig claude.Config, llmConf
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	handler.Generator, handler.Static, handler.GoogleClientID = generator, web.Dist(), googleClientID
+	handler.Delegate, handler.ClaudeSettings = delegate, delegate.Settings
+	handler.Log, handler.Workspaces = delegate.Log, delegate.Workspaces
+	// Cloud Runは、HTTP/2で受けるサービスにだけ、32MiBより大きいリクエストを届ける。
+	// TLSはCloud Runが終端するため、暗号化していないHTTP/2も受け付ける。
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
 	srv := &http.Server{
-		Addr: addr,
-		Handler: server.New(server.Config{
-			Sessions:       sessions,
-			Attachments:    session.NewVaultAttachmentStore(vault),
-			Profiles:       profile.NewVaultRepository(vault),
-			Generator:      generator,
-			Delegate:       delegate,
-			ClaudeSettings: delegate.Settings,
-			Log:            delegate.Log,
-			Workspaces:     delegate.Workspaces,
-			Static:         web.Dist(),
-			GoogleClientID: googleClientID,
-		}),
+		Addr:              addr,
+		Handler:           server.New(handler),
+		Protocols:         protocols,
 		ReadHeaderTimeout: 10 * time.Second,
 		// 終了時に生成中の応答を打ち切り、そこまでの内容を保存させる。
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
-	slog.Info("listening", "url", "http://"+addr, "vault", vault)
+	slog.Info("listening", "url", "http://"+addr, "data", cmp.Or(bucket, vault))
 
 	select {
 	case err := <-serveErr:
@@ -173,4 +174,31 @@ func run(addr, vault, googleClientID string, claudeConfig claude.Config, llmConf
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}
+}
+
+// openData は、会話などの保存先を開き、server.Config のうち保存先に関わる項目を埋めて返す。
+func openData(vault, bucket string) (cfg server.Config, data storage.Store, closeData func() error, err error) {
+	if bucket != "" {
+		b, err := storage.OpenBucket(context.Background(), bucket)
+		if err != nil {
+			return cfg, nil, nil, err
+		}
+		sessions := session.NewBucketRepository(b)
+		return server.Config{
+			Sessions: sessions, Attachments: session.NewBucketAttachmentStore(b), Profiles: profile.NewStoreRepository(b),
+			StorageName: "Cloud Storage", Notes: sessions,
+		}, b, b.Close, nil
+	}
+	if vault == "" {
+		return cfg, nil, nil, fmt.Errorf("where to save is required: set -vault (%s) or -bucket (%s)", vaultEnv, bucketEnv)
+	}
+	sessions, err := session.NewVaultRepository(vault)
+	if err != nil {
+		return cfg, nil, nil, err
+	}
+	dir := storage.NewDir(vault)
+	return server.Config{
+		Sessions: sessions, Attachments: session.NewVaultAttachmentStore(vault), Profiles: profile.NewStoreRepository(dir),
+		StorageName: "Vault",
+	}, dir, func() error { return nil }, nil
 }

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 var (
@@ -23,9 +25,9 @@ var (
 
 // Config は Client の置き場所。
 type Config struct {
-	// Vault には設定と委任の記録を置く。
-	Vault string
-	// ConfigDir にはClaude Codeのログイン情報と会話を置く。Vaultは同期されることがあるため、別の場所にする。
+	// Data には、委任の設定と記録、作ったファイルのうち選んだものを置く。会話と同じ保存先にする。
+	Data storage.Store
+	// ConfigDir にはClaude Codeのログイン情報と会話を置く。Vaultは同期されることがあるため、Dataとは別の場所にする。
 	ConfigDir string
 	// DataDir には、会話をまたいで使うリポジトリの複製と、会話ごとの作業フォルダーを置く。
 	DataDir string
@@ -55,7 +57,7 @@ type Config struct {
 }
 
 // DefaultConfig はOSの標準の置き場所を使う Config を返す。
-func DefaultConfig(vault string) (Config, error) {
+func DefaultConfig() (Config, error) {
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return Config{}, fmt.Errorf("find config directory: %w", err)
@@ -69,7 +71,6 @@ func DefaultConfig(vault string) (Config, error) {
 		return Config{}, fmt.Errorf("find home directory: %w", err)
 	}
 	return Config{
-		Vault:        vault,
 		ConfigDir:    filepath.Join(config, "go-llama-chat", "claude"),
 		DataDir:      filepath.Join(config, "go-llama-chat"),
 		CacheDir:     filepath.Join(cache, "go-llama-chat"),
@@ -124,7 +125,7 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prepare github proxy: %w", err)
 	}
-	workspaces, err := newWorkspaces(cfg.Vault)
+	workspaces, err := newWorkspaces(cfg.Data)
 	if err != nil {
 		return nil, err
 	}
@@ -133,8 +134,8 @@ func New(cfg Config) (*Client, error) {
 		cfg.UserDir, cfg.UserMCP = filepath.Join(home, ".claude"), filepath.Join(home, ".claude.json")
 	}
 	c := &Client{
-		Settings:   newSettingsStore(cfg.Vault, filepath.Join(cfg.UserDir, "settings.json")),
-		Log:        newLog(cfg.Vault),
+		Settings:   newSettingsStore(cfg.Data, filepath.Join(cfg.UserDir, "settings.json")),
+		Log:        newLog(cfg.Data),
 		Workspaces: workspaces,
 		env:        newEnvironment(cfg.CacheDir, cfg.HostClaude, cfg.NativeClaude, tools),
 		configDir:  cfg.ConfigDir,

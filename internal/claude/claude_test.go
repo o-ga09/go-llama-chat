@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 const sessionID = "20261226-120000-00000001"
@@ -28,7 +29,7 @@ func newTestClient(t *testing.T, script string) *Client {
 	t.Helper()
 	dir := t.TempDir()
 	c, err := New(Config{
-		Vault: filepath.Join(dir, "vault"), ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data"), CacheDir: filepath.Join(dir, "cache"),
+		Data: storage.NewDir(filepath.Join(dir, "vault")), ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data"), CacheDir: filepath.Join(dir, "cache"),
 		GitHubToken: func(context.Context) (string, error) { return "host-token", nil },
 	})
 	require.NoError(t, err)

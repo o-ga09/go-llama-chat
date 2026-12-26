@@ -1,10 +1,12 @@
 package claude
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"mime"
 	"os"
@@ -13,18 +15,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
 	"github.com/o-ga09/go-llama-chat/internal/session"
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 // ErrFileNotFound は、作業場所に指定したファイルがないことを表す。
 var ErrFileNotFound = errors.New("workspace file not found")
 
 const (
-	// savedDir は、作ったファイルを保存するVaultのフォルダー。
+	// savedDir は、作ったファイルを保存するフォルダー。
 	savedDir     = "Claude"
 	maxFiles     = 100
 	maxTitleSize = 60
@@ -41,17 +43,16 @@ var (
 // 中のファイルはVMの中のプログラムが自由に作れる。シンボリックリンクでホストの別の場所を
 // 読み書きさせられないよう、必ず os.Root を通して扱う。
 type Workspaces struct {
-	root  string
-	vault string
-	mu    sync.Mutex // 保存先の名前の重なりを防ぐ
+	root string
+	data storage.Store
 }
 
-func newWorkspaces(vault string) (*Workspaces, error) {
+func newWorkspaces(data storage.Store) (*Workspaces, error) {
 	root, err := os.MkdirTemp("", "go-llama-chat-")
 	if err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
-	return &Workspaces{root: root, vault: vault}, nil
+	return &Workspaces{root: root, data: data}, nil
 }
 
 func (w *Workspaces) close() error {
@@ -135,10 +136,13 @@ func (w *Workspaces) prepare(sessionID string, inputs []Input) (dir string, befo
 
 func place(root *os.Root, input Input) (err error) {
 	// 前の作業で置いたものや、Claudeが書き換えたものを上書きしない。
-	name := uniqueName(safeFileName(input.Name), func(name string) bool {
-		_, err := root.Lstat(name)
-		return err == nil
-	})
+	name := safeFileName(input.Name)
+	for candidate := range candidateNames(name) {
+		if _, err := root.Lstat(candidate); err != nil {
+			name = candidate
+			break
+		}
+	}
 	src, err := input.Open()
 	if err != nil {
 		return err
@@ -236,51 +240,38 @@ func openRegular(root *os.Root, name string) (*os.File, error) {
 	return root.Open(name)
 }
 
-// Save はファイルをVaultの Claude/<会話の題名>/ に写し、Vaultからの相対パスを返す。
+// Save はファイルを保存先の Claude/<会話の題名>/ に写し、保存先の中でのパスを返す。
 // 同じ名前のファイルがあれば、番号を付けて残す。
-func (w *Workspaces) Save(sessionID, title, name string) (string, error) {
+func (w *Workspaces) Save(ctx context.Context, sessionID, title, name string) (string, error) {
 	src, err := w.Open(sessionID, name)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = src.Close() }()
 
-	vault, err := os.OpenRoot(w.vault)
-	if err != nil {
-		return "", fmt.Errorf("open vault: %w", err)
+	for target := range candidateNames(path.Join(savedDir, safeTitle(title), name)) {
+		err := w.data.Create(ctx, target, src)
+		if err == nil {
+			return target, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("save file: %w", err)
+		}
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
 	}
-	defer func() { _ = vault.Close() }()
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	target := path.Join(savedDir, safeTitle(title), name)
-	if err := vault.MkdirAll(path.Dir(target), 0o700); err != nil {
-		return "", fmt.Errorf("create folder: %w", err)
-	}
-	target = uniqueName(target, func(name string) bool {
-		_, err := vault.Lstat(name)
-		return err == nil
-	})
-	dst, err := vault.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("save file: %w", err)
-	}
-	_, err = io.Copy(dst, src)
-	if err := errors.Join(err, dst.Close()); err != nil {
-		return "", errors.Join(fmt.Errorf("save file: %w", err), vault.Remove(target))
-	}
-	return target, nil
+	return "", fs.ErrExist // candidateNames は終わらないため、ここには来ない
 }
 
-// uniqueName は、使われていなければそのまま、使われていれば「名前 2.拡張子」のように番号を付けて返す。
-func uniqueName(name string, taken func(string) bool) string {
-	ext := path.Ext(name)
-	base := strings.TrimSuffix(name, ext)
-	for i, candidate := 2, name; ; i++ {
-		if !taken(candidate) {
-			return candidate
+// candidateNames は、元の名前に続けて、「名前 2.拡張子」のように番号を付けた名前を順に返す。
+func candidateNames(name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		ext := path.Ext(name)
+		base := strings.TrimSuffix(name, ext)
+		for i, candidate := 2, name; yield(candidate); i++ {
+			candidate = fmt.Sprintf("%s %d%s", base, i, ext)
 		}
-		candidate = fmt.Sprintf("%s %d%s", base, i, ext)
 	}
 }
 

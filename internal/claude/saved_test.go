@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/o-ga09/go-llama-chat/internal/storage"
 )
 
 // newClientOn は、保存先を共有し、ほかは何も残っていない別のマシンで起動したClientを作る。
@@ -23,7 +25,7 @@ func newClientOn(t *testing.T, store string) *Client {
 	t.Helper()
 	dir := t.TempDir()
 	c, err := New(Config{
-		Vault: filepath.Join(dir, "vault"), ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data"), CacheDir: filepath.Join(dir, "cache"),
+		Data: storage.NewDir(filepath.Join(dir, "vault")), ConfigDir: filepath.Join(dir, "config"), DataDir: filepath.Join(dir, "data"), CacheDir: filepath.Join(dir, "cache"),
 		UserDir: filepath.Join(dir, ".claude"), UserMCP: filepath.Join(dir, ".claude.json"), Store: store,
 	})
 	require.NoError(t, err)

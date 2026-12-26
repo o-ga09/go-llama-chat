@@ -9,7 +9,7 @@
 #   ./scripts/cloudrun.sh build    イメージを手元で作る（GCPには触らない）
 #   ./scripts/cloudrun.sh deploy   イメージを作って送り、サービスを更新する
 #   ./scripts/cloudrun.sh open     このパソコンの http://127.0.0.1:8080 で開けるようにする
-#   ./scripts/cloudrun.sh clean    作ったものを、Claudeのログイン情報も含めてすべて消す
+#   ./scripts/cloudrun.sh clean    作ったものを、会話とClaudeのログイン情報も含めてすべて消す
 #
 # 東京以外で動かすなら、REGION も指定する。APIの有効化など、プロジェクト全体の設定は変えない。
 set -euo pipefail
@@ -63,7 +63,7 @@ setup() {
   # プロジェクトの権限は何も付けない。使ってよいものだけを、token のように1つずつ許可する。
   gc iam service-accounts describe "$ACCOUNT" > /dev/null 2>&1 ||
     gc iam service-accounts create "$NAME" --display-name "$NAME"
-  # Claudeのログイン情報を置くため、公開できないようにし、消したものや古いものも残さない。
+  # 会話とClaudeのログイン情報を置くため、公開できないようにし、消したものや古いものも残さない。
   gc storage buckets describe "$BUCKET" > /dev/null 2>&1 ||
     gc storage buckets create "$BUCKET" --location "$REGION" --uniform-bucket-level-access \
       --public-access-prevention --soft-delete-duration=0
@@ -116,11 +116,13 @@ deploy() {
   local secrets=--clear-secrets url status
   if gc secrets describe "$SECRET" > /dev/null 2>&1; then secrets=--set-secrets=GH_TOKEN=$SECRET:latest; fi
   say "サービスを更新する（非公開）"
-  # 会話の排他制御がプロセスの中にあるため、2台以上では動かさない。
+  # 接続の許可への返事など、プロセスの中だけにある状態があるため、2台以上では動かさない。
+  # HTTP/2でないと32MiBを超える添付を受け取れない。大きな添付や長い作業の途中で切れないよう、制限時間も延ばす。
   retry gc run deploy "$NAME" --region "$REGION" --image "$IMAGE" \
     --add-volume "name=store,type=cloud-storage,bucket=${BUCKET#gs://},mount-options=uid=1000;gid=1000" \
     --add-volume-mount volume=store,mount-path=/store \
-    --update-env-vars GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude \
+    --update-env-vars "GO_LLAMA_CHAT_CLAUDE_STORE=/store/claude,GO_LLAMA_CHAT_BUCKET=$BUCKET/data" \
+    --use-http2 --timeout 3600 \
     --cpu 1 --memory 1Gi --min 0 --max-instances 1 --execution-environment gen2 --cpu-boost \
     --service-account "$ACCOUNT" --no-allow-unauthenticated "$secrets"
 
