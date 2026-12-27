@@ -1,3 +1,5 @@
+import type { ExtensionList } from "../api/extensions";
+import { extensionHandlers } from "./fakeExtensions";
 import { http, HttpResponse } from "msw/http";
 import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import {
@@ -198,6 +200,8 @@ type Options = {
   repositories?: LocalRepository[];
   /** 使えるスラッシュコマンド。省略すると、まだ確かめていない状態になる。 */
   commands?: CommandList;
+  /** スキルなど。省略すると、どちらも空になる。 */
+  extensions?: ExtensionList;
   /** ブラウザが別のパソコンにあるときのログイン。コードの貼り付けを待つ。 */
   remoteLogin?: boolean;
 };
@@ -225,6 +229,7 @@ export class FakeApi {
   reply?: FakeReply;
   readonly claude: Claude;
   commands: CommandList;
+  extensions: ExtensionList;
   /** 直近の、提案への返事と接続の許可への返事。 */
   answer?: DelegationAnswer;
   accessAnswer?: { allow: boolean; remember: boolean };
@@ -262,6 +267,7 @@ export class FakeApi {
     this.onDelegate = options.onDelegate;
     this.claude = claude;
     this.commands = options.commands ?? { commands: [], ready: false };
+    this.extensions = options.extensions ?? { registered: [], copied: [] };
     this.delegations = delegations;
     this.repositories = options.repositories ?? [];
     this.remoteLogin = options.remoteLogin ?? false;
@@ -446,6 +452,7 @@ export class FakeApi {
         this.warms.push(await request.json());
         return new HttpResponse(null, { status: 202 });
       }),
+      ...extensionHandlers(this),
       http.get("/api/delegations", () => HttpResponse.json(this.delegations)),
       http.get("/api/claude", () => HttpResponse.json(this.claude)),
       http.put<never, ClaudeSettings>("/api/claude/settings", async ({ request }) => {

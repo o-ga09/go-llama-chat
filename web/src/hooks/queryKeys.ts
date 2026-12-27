@@ -4,6 +4,7 @@ export const queryKeys = {
   profile: ["profile"],
   sessionList: ["sessions"],
   claude: ["claude"],
+  extensions: ["extensions"],
   delegations: ["delegations"],
   repositories: ["repositories"],
   commands: (path = "", github = "") => ["commands", path, github],

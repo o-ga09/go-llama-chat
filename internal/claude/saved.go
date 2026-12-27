@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -270,11 +271,12 @@ func (c *Client) loadHome() error {
 	return os.Rename(tmp, target)
 }
 
-// syncUserSettings は、普段のClaude Codeの設定を作業環境に写す。一部を写せなくても、作業はできる。
+// syncUserSettings は、普段のClaude Codeの設定と、画面から登録したものを作業環境に写す。一部を写せなくても、作業はできる。
 func (c *Client) syncUserSettings() {
+	registered, err := c.registered(context.Background())
 	c.homeMu.Lock()
 	defer c.homeMu.Unlock()
-	if err := errors.Join(c.loadHome(), syncHome(c.userDir, c.configDir, false)); err != nil {
+	if err := errors.Join(err, c.loadHome(), syncHome(c.userDir, c.configDir, false, registered)); err != nil {
 		slog.Warn("copy claude settings", "error", err)
 	}
 }
@@ -300,7 +302,7 @@ func SaveHome(cfg Config) (err error) {
 		return err
 	}
 	if err := errors.Join(
-		syncHome(cfg.UserDir, filepath.Join(tmp, ".claude"), true),
+		syncHome(cfg.UserDir, filepath.Join(tmp, ".claude"), true, nil),
 		os.WriteFile(filepath.Join(tmp, ".claude.json"), config, 0o600),
 		os.MkdirAll(cfg.Store, 0o700),
 	); err != nil {

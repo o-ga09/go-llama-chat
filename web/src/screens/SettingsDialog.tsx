@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { Extension } from "../api/extensions";
 import {
   type IconOwner,
   linkGoogleAccount,
@@ -32,6 +33,8 @@ import { useProfile, useUpdateProfile } from "../hooks/useProfile";
 import { type GoogleAccount, renderGoogleButton } from "../lib/google";
 import { toIconDataUrl } from "../lib/toIconDataUrl";
 import { ClaudeSettings } from "./ClaudeSettings";
+import { ExtensionEditor } from "./ExtensionEditor";
+import { ExtensionSettings } from "./ExtensionSettings";
 import { AGENT_NAME, AgentIcon, DEFAULT_USER_NAME, UserIcon } from "./Avatar";
 
 type Props = { initialTab: SettingsTabName; onClose: () => void };
@@ -39,6 +42,15 @@ type Props = { initialTab: SettingsTabName; onClose: () => void };
 export function SettingsDialog({ initialTab, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
+  const [tab, setTab] = useState(initialTab);
+  /** 登録か変更をしているスキルなど。変更ならextensionがある。 */
+  const [editing, setEditing] = useState<{ extension?: Extension }>();
+  const [notice, setNotice] = useState("");
+
+  const edit = (extension?: Extension) => {
+    setNotice("");
+    setEditing({ extension });
+  };
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -55,28 +67,51 @@ export function SettingsDialog({ initialTab, onClose }: Props) {
         pressedOutside.current = event.target === event.currentTarget;
       }}
       onClick={(event) => {
+        if (editing) return; // 書いている途中のものを、押し間違いで失わないようにする
         if (pressedOutside.current && event.target === event.currentTarget) dialog.current?.close();
       }}
     >
       <DialogPanel>
-        <DialogHeader>
-          <DialogTitle>設定</DialogTitle>
-          <IconButton aria-label="設定を閉じる" onClick={() => dialog.current?.close()}>
-            <X size={18} />
-          </IconButton>
-        </DialogHeader>
-        <Tabs.Root defaultValue={initialTab}>
-          <SettingsTabs aria-label="設定の種類">
-            <SettingsTab value="profile">名前とアイコン</SettingsTab>
-            <SettingsTab value="claude">Claudeへの委任</SettingsTab>
-          </SettingsTabs>
-          <Tabs.Content value="profile">
-            <ProfileSettings />
-          </Tabs.Content>
-          <Tabs.Content value="claude">
-            <ClaudeSettings />
-          </Tabs.Content>
-        </Tabs.Root>
+        {editing ? (
+          <ExtensionEditor
+            original={editing.extension}
+            onBack={() => setEditing(undefined)}
+            onSaved={(saved) => {
+              setNotice(saved);
+              setEditing(undefined);
+            }}
+          />
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>設定</DialogTitle>
+              <IconButton aria-label="設定を閉じる" onClick={() => dialog.current?.close()}>
+                <X size={18} />
+              </IconButton>
+            </DialogHeader>
+            <Tabs.Root value={tab} onValueChange={(value) => setTab(value as SettingsTabName)}>
+              <SettingsTabs aria-label="設定の種類">
+                <SettingsTab value="profile">名前とアイコン</SettingsTab>
+                <SettingsTab value="claude">Claudeへの委任</SettingsTab>
+                <SettingsTab value="extensions">スキルなど</SettingsTab>
+              </SettingsTabs>
+              <Tabs.Content value="profile">
+                <ProfileSettings />
+              </Tabs.Content>
+              <Tabs.Content value="claude">
+                <ClaudeSettings />
+              </Tabs.Content>
+              <Tabs.Content value="extensions">
+                <ExtensionSettings
+                  notice={notice}
+                  onNotice={setNotice}
+                  onAdd={() => edit()}
+                  onEdit={edit}
+                />
+              </Tabs.Content>
+            </Tabs.Root>
+          </>
+        )}
       </DialogPanel>
     </Dialog>
   );

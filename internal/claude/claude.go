@@ -114,6 +114,7 @@ type Client struct {
 	cache       *packageCache
 	saved       savedState
 	homeMu      sync.Mutex // 普段の設定を写す間、ほかの作業に触れさせない
+	extensionMu sync.Mutex // 登録したものの、名前の確認から保存までを1つずつ行う
 	stop        chan struct{}
 	background  sync.WaitGroup
 
