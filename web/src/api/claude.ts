@@ -125,8 +125,15 @@ export const listCommands = ({ path, github }: CodeRepository = {}) =>
     `/api/claude/commands?${new URLSearchParams({ path: path ?? "", github: github ?? "" })}`,
   );
 
+export type WarmRequest = {
+  sessionId?: string;
+  repository?: CodeRepository;
+  /** ほかの会話の作業環境が動いていれば、止めずに残す。 */
+  keepCurrent?: boolean;
+};
+
 /** 最初の発言を待たせないように、作業環境を先に起動しておく。 */
-export const warmClaude = (input: { sessionId?: string; repository?: CodeRepository }) =>
+export const warmClaude = (input: WarmRequest) =>
   request("/api/claude/warm", jsonBody("POST", input));
 
 /** 作業したブランチを手元のリポジトリに取り込み、更新後の発言を受け取る。 */

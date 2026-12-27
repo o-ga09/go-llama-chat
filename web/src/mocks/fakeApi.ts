@@ -8,6 +8,7 @@ import {
   type HostGroup,
   isReady,
   type LocalRepository,
+  type WarmRequest,
   type LoginMethod,
 } from "../api/claude";
 import type { GoogleAccount, IconOwner, Profile } from "../api/profile";
@@ -233,7 +234,7 @@ export class FakeApi {
   loginCode?: string;
   readonly delegations: DelegationLogEntry[];
   /** 先に起動するように頼まれた内容。 */
-  readonly warms: { sessionId?: string; repository?: CodeRepository }[] = [];
+  readonly warms: WarmRequest[] = [];
   private readonly model: string;
   private readonly storage: Storage;
   private readonly repositories: LocalRepository[];

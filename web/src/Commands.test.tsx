@@ -84,7 +84,7 @@ describe("スラッシュコマンド", () => {
     const api = await renderApp({ model: "", commands: { commands: [], ready: false } });
     await userEvent.type(composer(), "/");
     expect(await screen.findByText(/使えるコマンドを確かめています/)).toBeVisible();
-    await waitFor(() => expect(api.warms).toEqual([{ sessionId: "s1" }]));
+    await waitFor(() => expect(api.warms).toContainEqual({ sessionId: "s1" }));
 
     api.commands = { commands: sampleCommands(), ready: true };
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(7), { timeout: 4000 });

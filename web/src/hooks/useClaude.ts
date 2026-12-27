@@ -120,6 +120,25 @@ export function useCommands({ typing, toClaude, sessionId, repository }: Command
   return enabled ? data : undefined;
 }
 
+type NewChatInput = {
+  /** まだ始まっていない、Claude宛ての会話を開いていること。 */
+  active: boolean;
+  /** 「新しいチャット」を押すたびに変わる値。ページを開いただけなら0。 */
+  requests: number;
+};
+
+/**
+ * 新しい会話を開いた時点で、作業環境を起動しておく。
+ * ページを開いただけなら、続きを話すかもしれないので、ほかの会話の作業環境を残す。
+ */
+export function useWarmNewChat({ active, requests }: NewChatInput) {
+  const { data: claude } = useClaude();
+  const enabled = active && !!claude && isReady(claude);
+  useEffect(() => {
+    if (enabled) warmClaude({ keepCurrent: requests === 0 }).catch(() => {}); // 送信したときにも起動する
+  }, [enabled, requests]);
+}
+
 export function useDelegationLog() {
   return useQuery({ queryKey: queryKeys.delegations, queryFn: listDelegations, staleTime: 0 });
 }

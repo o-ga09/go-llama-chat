@@ -34,7 +34,7 @@ export function ChatScreen() {
   const [showLog, setShowLog] = useState(false);
   const [settings, setSettings] = useState<OpenSettings>();
   const sessionList = useSessionList();
-  const { runtime, sessionId, selectSession, error, ...chat } = useChatRuntime();
+  const { runtime, sessionId, selectSession, startNewChat, error, ...chat } = useChatRuntime();
 
   const sessions = sessionList.data ?? [];
   const title = sessions.find((s) => s.id === sessionId)?.title;
@@ -44,7 +44,8 @@ export function ChatScreen() {
 
   const open = (view: { log?: boolean; sessionId: string | undefined }) => {
     setShowLog(!!view.log);
-    selectSession(view.sessionId);
+    if (view.log || view.sessionId) selectSession(view.sessionId);
+    else startNewChat();
     if (!isWide()) setSidebarOpen(false); // 狭い画面では会話を覆っているため閉じる
   };
 

@@ -266,9 +266,13 @@ func TestJob_RunsAndKeepsEnvironment(t *testing.T) {
 	assert.Positive(t, got.Delegation.DurationMS)
 	assert.Equal(t, []session.DelegationStep{{ID: "t1", Label: "t1", Status: session.StepDone}}, got.Delegation.Steps, "起動の手順を残さないこと")
 	assert.True(t, out.has(func(d *session.Delegation) bool { return len(d.Steps) == 1 && d.Steps[0].ID == claude.StartStepID }), "起動中だと分かること")
-	assert.True(t, out.has(func(d *session.Delegation) bool { return d.Status == session.DelegationRunning && len(d.Steps) == 1 && d.Steps[0].ID == "t1" }))
+	assert.True(t, out.has(func(d *session.Delegation) bool {
+		return d.Status == session.DelegationRunning && len(d.Steps) == 1 && d.Steps[0].ID == "t1"
+	}))
 
-	assert.Equal(t, "二つ目の答え", c.send(t.Context(), id, "二つ目").latest().Content)
+	second := c.send(t.Context(), id, "二つ目")
+	assert.Equal(t, "二つ目の答え", second.latest().Content)
+	assert.False(t, second.has(func(d *session.Delegation) bool { return len(d.Steps) > 0 && d.Steps[0].ID == claude.StartStepID }), "使い回すときは、起動中と見せないこと")
 	assert.EqualValues(t, 1, c.launches.Load(), "続きの発言では起動し直さないこと")
 	assert.Equal(t, "claude-1", c.delegate.tasks[1].Resume)
 	log, err := c.client.Log.List()
@@ -433,7 +437,7 @@ func TestJob_OnlyOneAtATime(t *testing.T) {
 	refused := c.send(t.Context(), second, "こちらも").latest()
 	assert.Equal(t, session.DelegationFailed, refused.Delegation.Status)
 	assert.Contains(t, refused.Delegation.Error, "別の会話")
-	require.NoError(t, c.service.Warm(t.Context(), second, nil))
+	require.NoError(t, c.service.Warm(t.Context(), second, nil, false))
 	assert.EqualValues(t, 1, c.launches.Load(), "作業を止めてまで用意しないこと")
 
 	require.NoError(t, c.service.Stop(t.Context(), first))
@@ -446,8 +450,8 @@ func TestJob_OnlyOneAtATime(t *testing.T) {
 func TestJob_Warm(t *testing.T) {
 	c := newCloud(t)
 	repository := &session.CodeRepository{GitHub: "o/r"}
-	require.NoError(t, c.service.Warm(t.Context(), "", repository))
-	require.NoError(t, c.service.Warm(t.Context(), "", repository))
+	require.NoError(t, c.service.Warm(t.Context(), "", repository, false))
+	require.NoError(t, c.service.Warm(t.Context(), "", repository, false))
 	require.Eventually(t, func() bool {
 		c.delegate.mu.Lock()
 		defer c.delegate.mu.Unlock()
@@ -461,8 +465,23 @@ func TestJob_Warm(t *testing.T) {
 
 	c.service.Reset(t.Context())
 	c.jobs.Wait()
-	require.NoError(t, c.service.Warm(t.Context(), "", nil))
+	require.NoError(t, c.service.Warm(t.Context(), "", nil, false))
 	assert.EqualValues(t, 2, c.launches.Load(), "ログインし直したら、起動し直すこと")
+}
+
+func TestJob_WarmKeepsCurrent(t *testing.T) {
+	c := newCloud(t)
+	require.NoError(t, c.service.Warm(t.Context(), "", nil, true))
+	assert.EqualValues(t, 1, c.launches.Load(), "動いているジョブがなければ、起動すること")
+
+	id := c.session()
+	c.send(t.Context(), id, "一つ目")
+	require.NoError(t, c.service.Warm(t.Context(), "", nil, true))
+	assert.Equal(t, "できました", c.send(t.Context(), id, "二つ目").latest().Content)
+	assert.EqualValues(t, 1, c.launches.Load(), "会話の作業環境を残すこと")
+
+	require.NoError(t, c.service.Warm(t.Context(), "", nil, false))
+	assert.EqualValues(t, 2, c.launches.Load(), "新しい会話のために入れ替えること")
 }
 
 func TestJob_FinishesWhenIdle(t *testing.T) {
@@ -477,7 +496,7 @@ func TestJob_FinishesWhenIdle(t *testing.T) {
 
 func TestJob_DuplicateLaunch(t *testing.T) {
 	c := newCloud(t)
-	require.NoError(t, c.service.Warm(t.Context(), "", nil))
+	require.NoError(t, c.service.Warm(t.Context(), "", nil, false))
 	require.Eventually(t, func() bool {
 		c.delegate.mu.Lock()
 		defer c.delegate.mu.Unlock()

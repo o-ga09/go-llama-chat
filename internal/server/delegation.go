@@ -233,17 +233,19 @@ func (s *server) listCommands(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, commands)
 }
 
-// warmClaude は、宛先にClaudeを選んだときに呼ばれ、最初の発言を待たせないように準備する。
+// warmClaude は、宛先にClaudeを選んだときや、新しい会話を開いたときに呼ばれ、最初の発言を待たせないように準備する。
 func (s *server) warmClaude(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SessionID  string                  `json:"sessionId"`
 		Repository *session.CodeRepository `json:"repository"`
+		// KeepCurrent なら、ほかの会話の作業環境を止めてまでは用意しない。
+		KeepCurrent bool `json:"keepCurrent"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	err := s.Chat.Warm(r.Context(), req.SessionID, req.Repository)
+	err := s.Chat.Warm(r.Context(), req.SessionID, req.Repository, req.KeepCurrent)
 	if errors.Is(err, claude.ErrRepository) {
 		writeError(w, http.StatusBadRequest, "repository is not available")
 		return

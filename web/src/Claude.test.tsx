@@ -577,3 +577,49 @@ describe("Claudeの設定", () => {
     );
   });
 });
+
+describe("新しいチャットの先回りの起動", () => {
+  const newChat = () => button("新しいチャット");
+  const kept = { keepCurrent: true };
+
+  it("開いたときは動いている環境を残し、新しいチャットを押したら入れ替える", async () => {
+    const api = new FakeApi({
+      model: "",
+      sessions: [sessionOf("s1", "過去の会話", ["前の質問", "前の回答"])],
+    });
+    server.use(...api.handlers);
+    render(<App />);
+    await waitFor(() => expect(api.warms).toEqual([kept]));
+
+    await userEvent.click(await button(/過去の会話/));
+    await screen.findByText("前の回答");
+    expect(api.warms).toEqual([kept]);
+
+    await userEvent.click(await newChat());
+    await waitFor(() => expect(api.warms).toEqual([kept, { keepCurrent: false }]));
+
+    await send("やって");
+    await waitFor(() => expect(api.reply?.message.delegation?.status).toBe("running"));
+    expect(api.warms).toHaveLength(2);
+  });
+
+  it("選んだリポジトリの環境を、入れ替えない", async () => {
+    const api = new FakeApi({ model: "", repositories: [{ path: "/src/app", name: "app" }] });
+    server.use(...api.handlers);
+    render(<App />);
+    await waitFor(() => expect(api.warms).toEqual([kept]));
+    await userEvent.click(await button("リポジトリを選ぶ"));
+    await userEvent.click(await button(/\/src\/app/));
+    await waitFor(() => expect(api.warms).toEqual([kept, { repository: { path: "/src/app" } }]));
+  });
+
+  it.each([
+    ["手元のモデルを使える", {}],
+    ["Claudeの準備ができていない", { model: "", claude: emptyClaude() }],
+  ])("%sときは、起動しない", async (_, options) => {
+    const api = await renderApp(options);
+    await userEvent.click(await newChat());
+    await userEvent.type(composer(), "こんにちは");
+    expect(api.warms).toEqual([]);
+  });
+});

@@ -405,7 +405,8 @@ func (c *Chat) AnswerAccess(ctx context.Context, sessionID, id string, allow, re
 
 // Warm は、最初の発言を待たせないように、作業環境を起動しておく。
 // sessionIDが空なら、まだ始まっていない会話のために用意する。
-func (c *Chat) Warm(ctx context.Context, sessionID string, repository *session.CodeRepository) error {
+// keepCurrentなら、ほかの会話の作業環境を止めてまでは用意しない。
+func (c *Chat) Warm(ctx context.Context, sessionID string, repository *session.CodeRepository, keepCurrent bool) error {
 	repository, err := c.repository(repository, true)
 	if err != nil {
 		return err
@@ -421,7 +422,7 @@ func (c *Chat) Warm(ctx context.Context, sessionID string, repository *session.C
 			env.Repository = conversation.Repository
 		}
 	}
-	if err := c.Worker.Warm(ctx, env); err != nil {
+	if err := c.Worker.Warm(ctx, env, keepCurrent); err != nil {
 		slog.Warn("warm up claude", "error", err) // 発言したときに起動すればよい
 	}
 	return nil
