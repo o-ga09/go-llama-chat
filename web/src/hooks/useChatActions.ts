@@ -2,7 +2,7 @@ import { createContext, use } from "react";
 import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import type { CodeRepository } from "../api/sessions";
 
-export type SettingsTabName = "profile" | "claude";
+export type SettingsTabName = "profile" | "claude" | "extensions";
 
 type ChatActions = {
   sessionId: string | undefined;

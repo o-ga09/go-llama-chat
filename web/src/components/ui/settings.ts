@@ -45,7 +45,10 @@ export const FileButton = styled(
 /** Googleが描画するボタンの高さを確保し、読み込み時のずれを防ぐ。 */
 export const GoogleButtonSlot = styled("div", "min-h-8");
 
-export const SettingsTabs = styled(Tabs.List, "flex gap-5 border-b border-line");
+export const SettingsTabs = styled(
+  Tabs.List,
+  "flex gap-3 border-b border-line whitespace-nowrap sm:gap-5",
+);
 
 export const SettingsTab = styled(
   Tabs.Trigger,

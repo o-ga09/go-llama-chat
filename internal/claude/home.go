@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +11,11 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // maxHomeFile は、写すファイル1つの上限。スキルに付いてきた動画などを除く。
@@ -21,9 +25,10 @@ var (
 	// homeItems は、普段のClaude Codeの設定のうち、作業環境でも使うもの。
 	// 会話の履歴やログイン情報は含めない。
 	// プラグインは、入れてあるものだけを写す。カタログの中身は大きく起動が遅くなるため、目次だけを写す（syncMarketplaces）。
+	// プラグインの一覧は、relocatePlugins が写す。
 	homeItems = []string{
 		"CLAUDE.md", "skills", "agents", "commands", "output-styles",
-		"plugins/cache", "plugins/installed_plugins.json", "plugins/known_marketplaces.json",
+		"plugins/cache",
 	}
 	// homeRemoved は、以前の版が写していたもの。
 	homeRemoved = []string{"plugins/synced", "plugins/store", "plugins/data"}
@@ -34,85 +39,196 @@ var (
 	homeIgnored = []string{"node_modules", ".git", "__pycache__", ".venv"}
 )
 
-// syncHome は、普段のClaude Codeの設定を、作業環境の設定の置き場所に写す。
+// homeSync は、普段のClaude Codeの設定を、作業環境の設定の置き場所に写す。
+//
+// 作業環境のプログラムは置き場所に書き込め、手元のファイルを指すリンクも作れる。リンクの先を消したり
+// 書き換えたりしないように、書き込みは必ずrootを通す。途中のフォルダーがリンクなら、外して作り直す。
+type homeSync struct {
+	source string // 普段の設定の置き場所
+	root   *os.Root
+	// registered は、画面から登録したものの置き場所。普段の設定では上書きせず、消しもしない。
+	registered map[string]bool
+	// overridden は、画面から登録したものと名前が重なるため、写さないもの。
+	overridden map[string]bool
+}
+
+// syncHome は、普段のClaude Codeの設定と、画面から登録したものを、作業環境の設定の置き場所に写す。
 //
 // 手元の設定をVMから書き換えられないように、見せるのではなく写す。スキルはシンボリックリンクで
 // 管理されていることが多いので、リンク先の中身を写す。変わっていないファイルは写し直さない。
 //
 // keepMode なら、確認の仕方も写す。別のマシンに送るときに使う。
-func syncHome(source, target string, keepMode bool) error {
-	if source == "" {
-		return nil
-	}
-	if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	var errs []error
-	if err := os.MkdirAll(filepath.Join(target, "plugins"), 0o700); err != nil {
+func syncHome(source, target string, keepMode bool, registered []Extension) error {
+	if err := os.MkdirAll(target, 0o700); err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(target)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	s := &homeSync{source: source, root: root, registered: map[string]bool{}, overridden: map[string]bool{}}
+	for _, e := range registered {
+		s.registered[e.location()] = true
+	}
+	for _, c := range findCopied(source) {
+		if overriding(registered, c) != nil {
+			s.overridden[c.location] = true
+		}
+	}
+	var errs []error
+	if _, err := os.Stat(source); source != "" && err == nil {
+		errs = append(errs, s.copyHome(keepMode))
+	} else if source == "" || errors.Is(err, fs.ErrNotExist) {
+		for _, folder := range extensionFolders {
+			errs = append(errs, s.prune(folder, nil))
+		}
+	} else {
+		errs = append(errs, err)
+	}
+	for _, e := range registered {
+		if err := s.place(e); err != nil {
+			errs = append(errs, fmt.Errorf("place %s: %w", e.location(), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *homeSync) copyHome(keepMode bool) error {
+	if err := s.mkdir("plugins"); err != nil {
+		return err
+	}
+	var errs []error
 	for _, item := range homeRemoved {
-		errs = append(errs, os.RemoveAll(filepath.Join(target, item)))
+		errs = append(errs, s.root.RemoveAll(item))
 	}
 	for _, item := range homeItems {
-		errs = append(errs, mirror(filepath.Join(source, item), filepath.Join(target, item), nil))
+		errs = append(errs, s.mirror(filepath.Join(s.source, filepath.FromSlash(item)), item, nil))
 	}
-	errs = append(errs, syncMarketplaces(source, target), syncSettings(source, target, keepMode), relocatePlugins(source, target))
+	errs = append(errs, s.syncMarketplaces(), s.syncSettings(keepMode), s.relocatePlugins())
 	return errors.Join(errs...)
+}
+
+// mkdir はフォルダーを用意する。途中にフォルダーではないものがあれば、外して作り直す。
+func (s *homeSync) mkdir(name string) error {
+	if name == "." {
+		return nil
+	}
+	if err := s.mkdir(path.Dir(name)); err != nil {
+		return err
+	}
+	info, err := s.root.Lstat(name)
+	if err == nil && info.IsDir() {
+		return nil
+	}
+	if err == nil {
+		err = s.root.Remove(name)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := s.root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *homeSync) readDir(name string) ([]fs.DirEntry, error) {
+	info, err := s.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fs.ReadDir(s.root.FS(), name)
+}
+
+// prune は、フォルダーの中から、残すもの以外を消す。画面から登録したものは、いつも残す。
+func (s *homeSync) prune(folder string, kept []string) error {
+	if info, err := s.root.Lstat(folder); err == nil && !info.IsDir() {
+		return s.root.Remove(folder)
+	}
+	entries, err := s.readDir(folder)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		name := path.Join(folder, e.Name())
+		if !slices.Contains(kept, e.Name()) && !s.registered[name] {
+			errs = append(errs, s.root.RemoveAll(name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// write はファイルを不可分に置き換える。同じ名前のリンクがあれば、先をたどらずに置き換える。
+func (s *homeSync) write(name string, r io.Reader, mode fs.FileMode, modTime time.Time) error {
+	if err := s.mkdir(path.Dir(name)); err != nil {
+		return err
+	}
+	tmp := path.Join(path.Dir(name), ".tmp-"+rand.Text())
+	f, err := s.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.root.Remove(tmp) }() // rename成功後は対象がなく何も起きない
+	_, err = io.Copy(f, r)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if !modTime.IsZero() {
+		if err := s.root.Chtimes(tmp, modTime, modTime); err != nil {
+			return err
+		}
+	}
+	if info, err := s.root.Lstat(name); err == nil && info.IsDir() {
+		if err := s.root.RemoveAll(name); err != nil {
+			return err
+		}
+	}
+	return s.root.Rename(tmp, name)
 }
 
 // syncMarketplaces は、プラグインのカタログの目次だけを写す。目次がないと、プラグインが読み込まれない。
-func syncMarketplaces(source, target string) error {
+func (s *homeSync) syncMarketplaces() error {
 	const dir, index = "plugins/marketplaces", ".claude-plugin"
-	entries, err := os.ReadDir(filepath.Join(source, dir))
+	entries, err := os.ReadDir(filepath.Join(s.source, filepath.FromSlash(dir)))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	kept := map[string]bool{}
+	if err := s.mkdir(dir); err != nil {
+		return err
+	}
+	var kept []string
 	var errs []error
 	for _, e := range entries {
-		from := filepath.Join(source, dir, e.Name(), index)
+		from := filepath.Join(s.source, filepath.FromSlash(dir), e.Name(), index)
 		if _, err := os.Stat(from); err != nil {
 			continue
 		}
-		kept[e.Name()] = true
-		if err := os.MkdirAll(filepath.Join(target, dir, e.Name()), 0o700); err != nil {
-			return err
-		}
-		old, err := os.ReadDir(filepath.Join(target, dir, e.Name()))
-		if err != nil {
-			return err
-		}
-		for _, o := range old {
-			if o.Name() != index {
-				errs = append(errs, os.RemoveAll(filepath.Join(target, dir, e.Name(), o.Name())))
-			}
-		}
-		errs = append(errs, mirror(from, filepath.Join(target, dir, e.Name(), index), nil))
+		kept = append(kept, e.Name())
+		catalog := path.Join(dir, e.Name())
+		errs = append(errs, s.mkdir(catalog), s.prune(catalog, []string{index}), s.mirror(from, path.Join(catalog, index), nil))
 	}
-	old, err := os.ReadDir(filepath.Join(target, dir))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	for _, o := range old {
-		if !kept[o.Name()] {
-			errs = append(errs, os.RemoveAll(filepath.Join(target, dir, o.Name())))
-		}
-	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, s.prune(dir, kept))...)
 }
 
 // mirror は source を target に写し、source にないものを target から消す。
-func mirror(source, target string, parents []string) error {
+func (s *homeSync) mirror(source, target string, parents []string) error {
 	info, err := os.Stat(source) // リンク先を見る
 	if errors.Is(err, fs.ErrNotExist) {
-		return os.RemoveAll(target)
+		if slices.Contains(extensionFolders, target) {
+			return s.prune(target, nil)
+		}
+		return s.root.RemoveAll(target)
 	}
 	if err != nil {
 		return err
 	}
 	if info.Mode().IsRegular() {
-		return mirrorFile(source, target, info)
+		return s.mirrorFile(source, target, info)
 	}
 	if !info.IsDir() {
 		return nil
@@ -128,33 +244,20 @@ func mirror(source, target string, parents []string) error {
 	if err != nil {
 		return err
 	}
-	if existing, err := os.Lstat(target); err == nil && !existing.IsDir() {
-		if err := os.Remove(target); err != nil {
-			return err
-		}
-	}
-	if err := os.MkdirAll(target, 0o700); err != nil {
+	if err := s.mkdir(target); err != nil {
 		return err
 	}
 	var kept []string
 	var errs []error
 	for _, e := range entries {
-		if slices.Contains(homeIgnored, e.Name()) || isSecretFile(e.Name()) {
+		name := path.Join(target, e.Name())
+		if slices.Contains(homeIgnored, e.Name()) || isSecretFile(e.Name()) || s.overridden[name] || s.registered[name] {
 			continue
 		}
 		kept = append(kept, e.Name())
-		errs = append(errs, mirror(filepath.Join(source, e.Name()), filepath.Join(target, e.Name()), append(parents, real)))
+		errs = append(errs, s.mirror(filepath.Join(source, e.Name()), name, append(parents, real)))
 	}
-	old, err := os.ReadDir(target)
-	if err != nil {
-		return err
-	}
-	for _, e := range old {
-		if !slices.Contains(kept, e.Name()) {
-			errs = append(errs, os.RemoveAll(filepath.Join(target, e.Name())))
-		}
-	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, s.prune(target, kept))...)
 }
 
 var (
@@ -169,39 +272,28 @@ func isSecretFile(name string) bool {
 		strings.HasPrefix(lower, ".env.") && !strings.HasSuffix(lower, ".example") || strings.Contains(lower, "credentials")
 }
 
-func mirrorFile(source, target string, info fs.FileInfo) error {
+func (s *homeSync) mirrorFile(source, target string, info fs.FileInfo) error {
 	if info.Size() > maxHomeFile {
 		slog.Warn("skip a large file in the claude settings", "path", source, "size", info.Size())
 		return nil
 	}
-	if existing, err := os.Lstat(target); err == nil {
-		if existing.Mode().IsRegular() && existing.Size() == info.Size() && existing.ModTime().Equal(info.ModTime()) {
-			return nil
-		}
-		if err := os.RemoveAll(target); err != nil {
-			return err
-		}
+	if existing, err := s.root.Lstat(target); err == nil &&
+		existing.Mode().IsRegular() && existing.Size() == info.Size() && existing.ModTime().Equal(info.ModTime()) {
+		return nil
 	}
 	src, err := os.Open(source)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	dst, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm()|0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(dst, src)
-	if err := errors.Join(err, dst.Close()); err != nil {
-		return err
-	}
-	return os.Chtimes(target, info.ModTime(), info.ModTime())
+	return s.write(target, src, info.Mode().Perm()|0o600, info.ModTime())
 }
 
-func syncSettings(source, target string, keepMode bool) error {
-	data, err := os.ReadFile(filepath.Join(source, "settings.json"))
+func (s *homeSync) syncSettings(keepMode bool) error {
+	const name = "settings.json"
+	data, err := os.ReadFile(filepath.Join(s.source, name))
 	if errors.Is(err, fs.ErrNotExist) {
-		return os.RemoveAll(filepath.Join(target, "settings.json"))
+		return s.root.RemoveAll(name)
 	}
 	if err != nil {
 		return err
@@ -232,26 +324,29 @@ func syncSettings(source, target string, keepMode bool) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(target, "settings.json"), data, 0o600)
+	return s.write(name, bytes.NewReader(data), 0o600, time.Time{})
 }
 
-// relocatePlugins は、プラグインの一覧に書かれたホストのパスを、VMの中のパスに書き換える。
-func relocatePlugins(source, target string) error {
-	from, err := json.Marshal(source)
+// relocatePlugins は、プラグインの一覧を、書かれたホストのパスをVMの中のパスに書き換えて写す。
+func (s *homeSync) relocatePlugins() error {
+	from, err := json.Marshal(s.source)
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"installed_plugins.json", "known_marketplaces.json"} {
-		file := filepath.Join(target, "plugins", name)
-		data, err := os.ReadFile(file)
+	for _, file := range []string{"installed_plugins.json", "known_marketplaces.json"} {
+		target := path.Join("plugins", file)
+		data, err := os.ReadFile(filepath.Join(s.source, "plugins", file))
 		if errors.Is(err, fs.ErrNotExist) {
+			if err := s.root.RemoveAll(target); err != nil {
+				return err
+			}
 			continue
 		}
 		if err != nil {
 			return err
 		}
 		moved := strings.ReplaceAll(string(data), strings.Trim(string(from), `"`), guestConfigDir)
-		if err := os.WriteFile(file, []byte(moved), 0o600); err != nil {
+		if err := s.write(target, strings.NewReader(moved), 0o600, time.Time{}); err != nil {
 			return err
 		}
 	}

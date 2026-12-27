@@ -27,6 +27,11 @@ type Delegate interface {
 	Repositories() []claude.LocalRepository
 	// Commands は、使えるスラッシュコマンドを返す。作業環境は起動しない。
 	Commands(ctx context.Context, r *session.CodeRepository) (claude.CommandList, error)
+	// Extensions は、画面から登録したスキルなどと、普段の設定から写すものを返す。
+	Extensions(ctx context.Context) (claude.ExtensionList, error)
+	CreateExtension(ctx context.Context, e claude.Extension) error
+	UpdateExtension(ctx context.Context, name string, e claude.Extension) error
+	DeleteExtension(ctx context.Context, kind claude.ExtensionKind, name string) error
 	ImportBranches(ctx context.Context, sessionID string, r session.CodeRepository) ([]string, error)
 }
 
