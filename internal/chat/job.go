@@ -207,7 +207,13 @@ func (w *JobWorker) Start(ctx context.Context, turn Turn, env Environment) error
 	return w.request(ctx, env, &turn)
 }
 
-func (w *JobWorker) Warm(ctx context.Context, env Environment) error {
+func (w *JobWorker) Warm(ctx context.Context, env Environment, keepCurrent bool) error {
+	if keepCurrent {
+		s, err := w.state(ctx)
+		if err != nil || s.alive(w.Timing) {
+			return err
+		}
+	}
 	err := w.request(ctx, env, nil)
 	if errors.Is(err, errSessionBusy) || errors.Is(err, errWorkerBusy) {
 		return nil // 作業を止めてまで用意しない
@@ -327,7 +333,8 @@ func (w *JobWorker) check(ctx context.Context, sessionID string) (*jobState, err
 	return &s, nil
 }
 
-// snapshot は、画面に見せる状態を返す。ジョブが作業を受け取るまでは、起動中として見せる。
+// snapshot は、画面に見せる状態を返す。ジョブが動き出すまでは、起動中として見せる。
+// 動いているジョブが作業を受け取るまでの間は、起動していないので、手順を見せない。
 func (w *JobWorker) snapshot(ctx context.Context, s *jobState) (*Snapshot, error) {
 	if s.received() && s.progress.Snapshot != nil {
 		return s.progress.Snapshot, nil
@@ -340,7 +347,9 @@ func (w *JobWorker) snapshot(ctx context.Context, s *jobState) (*Snapshot, error
 	if m == nil || !m.Delegation.Active() {
 		return nil, nil
 	}
-	m.Delegation.Steps = append(m.Delegation.Steps, claude.StartStep(session.StepRunning))
+	if !s.started() {
+		m.Delegation.Steps = append(m.Delegation.Steps, claude.StartStep(session.StepRunning))
+	}
 	return &Snapshot{Version: -1, Message: *m}, nil
 }
 

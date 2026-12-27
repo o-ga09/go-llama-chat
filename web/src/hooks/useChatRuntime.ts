@@ -10,6 +10,7 @@ import type { ChatTarget, DelegationAnswer } from "../api/chat";
 import { warmClaude } from "../api/claude";
 import { type CodeRepository, isWorking, type Message } from "../api/sessions";
 import { createAttachmentAdapter } from "../lib/attachmentAdapter";
+import { useWarmNewChat } from "./useClaude";
 import { useSendMessage } from "./useSendMessage";
 import { useClaudeOnly, useCreateSession, useSession } from "./useSessions";
 import { useUploadAttachments } from "./useUploadAttachments";
@@ -57,8 +58,15 @@ export function useChatRuntime() {
   const upload = useUploadAttachments();
   const sendMessage = useSendMessage();
   const [chosenTarget, setTarget] = useState<ChatTarget>("auto");
-  const target = useClaudeOnly() ? "claude" : chosenTarget;
+  const claudeOnly = useClaudeOnly();
+  const target = claudeOnly ? "claude" : chosenTarget;
   const [chosenRepository, setChosenRepository] = useState<CodeRepository>();
+  const [newChatRequests, setNewChatRequests] = useState(0);
+  // リポジトリを選んだときは、prepareで起動している。
+  useWarmNewChat({
+    active: !sessionId && claudeOnly && !chosenRepository,
+    requests: newChatRequests,
+  });
   const [attachmentError, setAttachmentError] = useState<Error>();
   const [attachmentAdapter] = useState(() =>
     createAttachmentAdapter((reason) => setAttachmentError(new Error(reason))),
@@ -95,6 +103,11 @@ export function useChatRuntime() {
     setTarget("auto"); // 別の会話を、気づかないうちにClaudeへ送らないようにする
     setChosenRepository(undefined);
     setSessionId(id);
+  };
+
+  const startNewChat = () => {
+    selectSession(undefined);
+    setNewChatRequests((count) => count + 1);
   };
 
   // 関数が変わると全発言を変換し直すため、会話が変わるまで固定する。
@@ -152,6 +165,7 @@ export function useChatRuntime() {
     runtime,
     sessionId,
     selectSession,
+    startNewChat,
     target,
     setTarget: (next: ChatTarget) => prepare(next, chosenRepository),
     repository,

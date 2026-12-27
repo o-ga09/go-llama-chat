@@ -22,7 +22,8 @@ type Worker interface {
 	// AnswerAccess は、待っている許可の求めに返事をし、その求めを返す。
 	AnswerAccess(ctx context.Context, sessionID, id string, allow bool) (session.AccessRequest, error)
 	// Warm は、次の発言に備えて作業環境を起動しておく。
-	Warm(ctx context.Context, env Environment) error
+	// keepCurrentなら、ほかの会話の作業環境を止めてまでは用意しない。
+	Warm(ctx context.Context, env Environment, keepCurrent bool) error
 	// Reset は、作業していない作業環境を捨てる。
 	Reset(ctx context.Context) error
 	Close()
@@ -175,7 +176,7 @@ func (w *localWorker) AnswerAccess(_ context.Context, sessionID, id string, allo
 	return t.answer(id, allow)
 }
 
-func (w *localWorker) Warm(ctx context.Context, env Environment) error {
+func (w *localWorker) Warm(ctx context.Context, env Environment, _ bool) error {
 	return w.runner.Delegate.Warm(ctx, env.SessionID, env.Resume, env.Repository)
 }
 
